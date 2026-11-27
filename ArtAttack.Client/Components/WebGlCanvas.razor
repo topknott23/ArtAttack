@@ -1,0 +1,149 @@
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="webgl-canvas-frame @(IsInteractive ? "interactive" : "readonly") @(Class)">
+    <canvas id="@_canvasId"
+            class="webgl-canvas"
+            @onpointerdown="HandlePointerDown"
+            @onpointermove="HandlePointerMove"
+            @onpointerup="HandlePointerUp"
+            @onpointerleave="HandlePointerUp"
+            @onpointercancel="HandlePointerUp">
+    </canvas>
+    @if (ShowGpuBadge && !string.IsNullOrEmpty(_glVersion))
+    {
+        <span class="webgl-badge" title="Hardware-accelerated WebGL Canvas">@_glVersion</span>
+    }
+</div>
+
+@code {
+    [Parameter] public List<DrawingStroke> Strokes { get; set; } = new();
+    [Parameter] public string BackgroundHex { get; set; } = "#FFFFFF";
+    [Parameter] public bool IsInteractive { get; set; }
+    [Parameter] public string BrushColor { get; set; } = "#111827";
+    [Parameter] public float BrushSize { get; set; } = 0.010f;
+    [Parameter] public bool IsEraser { get; set; }
+    [Parameter] public bool ShowGpuBadge { get; set; } = true;
+    [Parameter] public int RenderVersion { get; set; }
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public EventCallback<DrawingStroke> OnStrokeCompleted { get; set; }
+
+    private readonly string _canvasId = $"gl_{Guid.NewGuid():N}";
+    private string _glVersion = string.Empty;
+    private bool _initialized;
+    private bool _isDrawing;
+    private DrawingStroke? _activeStroke;
+    private CanvasRect _cachedRect = new(0, 0, 800, 600);
+    private int _lastRenderedCount = -1;
+    private int _lastRenderedVersion = -1;
+    private string _lastBgHex = string.Empty;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _glVersion = await JS.InvokeAsync<string>("artAttackWebGL.initCanvas", _canvasId);
+            _initialized = true;
+            await RedrawAsync();
+            StateHasChanged();
+            return;
+        }
+
+        if (_initialized && !_isDrawing &&
+            (_lastRenderedCount != Strokes.Count ||
+             _lastRenderedVersion != RenderVersion ||
+             _lastBgHex != BackgroundHex))
+        {
+            await RedrawAsync();
+        }
+    }
+
+    public async Task RedrawAsync()
+    {
+        if (!_initialized) return;
+
+        var rect = await JS.InvokeAsync<CanvasRect>("artAttackWebGL.getCanvasRect", _canvasId);
+        if (rect.Width > 0 && rect.Height > 0)
+            _cachedRect = rect;
+
+        await RenderCurrentGeometryAsync();
+        _lastRenderedCount = Strokes.Count;
+        _lastRenderedVersion = RenderVersion;
+        _lastBgHex = BackgroundHex;
+    }
+
+    private async Task RenderCurrentGeometryAsync()
+    {
+        float aspect = _cachedRect.Height > 0 ? (float)(_cachedRect.Width / _cachedRect.Height) : 4f / 3f;
+        var bytes = WebGlGeometryBuilder.BuildVertexBuffer(Strokes, _activeStroke, BackgroundHex, aspect);
+        var (r, g, b) = WebGlGeometryBuilder.ParseHexColor(BackgroundHex);
+        await JS.InvokeVoidAsync("artAttackWebGL.renderVertices", _canvasId, bytes, r, g, b);
+    }
+
+    private async Task HandlePointerDown(PointerEventArgs e)
+    {
+        if (!IsInteractive || !_initialized) return;
+
+        _cachedRect = await JS.InvokeAsync<CanvasRect>("artAttackWebGL.getCanvasRect", _canvasId);
+        var pt = ToNormalized(e.ClientX, e.ClientY);
+
+        _isDrawing = true;
+        _activeStroke = new DrawingStroke
+        {
+            StrokeId = Guid.NewGuid(),
+            ColorHex = BrushColor,
+            BrushSize = BrushSize,
+            IsEraser = IsEraser,
+            Points = new List<StrokePoint> { pt }
+        };
+
+        await RenderCurrentGeometryAsync();
+    }
+
+    private async Task HandlePointerMove(PointerEventArgs e)
+    {
+        if (!IsInteractive || !_isDrawing || _activeStroke is null) return;
+
+        var pt = ToNormalized(e.ClientX, e.ClientY);
+        var last = _activeStroke.Points[^1];
+        float dx = pt.X - last.X;
+        float dy = pt.Y - last.Y;
+        if (dx * dx + dy * dy < 0.000018f) return;
+
+        _activeStroke.Points.Add(pt);
+        await RenderCurrentGeometryAsync();
+    }
+
+    private async Task HandlePointerUp(PointerEventArgs e)
+    {
+        if (!IsInteractive || !_isDrawing || _activeStroke is null) return;
+
+        _isDrawing = false;
+        var completed = _activeStroke;
+        _activeStroke = null;
+
+        Strokes.Add(completed);
+        _lastRenderedCount = Strokes.Count;
+        await RenderCurrentGeometryAsync();
+
+        if (OnStrokeCompleted.HasDelegate)
+            await OnStrokeCompleted.InvokeAsync(completed);
+    }
+
+    private StrokePoint ToNormalized(double clientX, double clientY)
+    {
+        float x = (float)((clientX - _cachedRect.Left) / Math.Max(1.0, _cachedRect.Width));
+        float y = (float)((clientY - _cachedRect.Top) / Math.Max(1.0, _cachedRect.Height));
+        return new StrokePoint(Math.Clamp(x, 0f, 1f), Math.Clamp(y, 0f, 1f));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_initialized)
+        {
+            try { await JS.InvokeVoidAsync("artAttackWebGL.disposeCanvas", _canvasId); } catch { }
+        }
+    }
+
+    private record CanvasRect(double Left, double Top, double Width, double Height);
+}

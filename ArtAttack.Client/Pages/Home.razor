@@ -1,0 +1,422 @@
+@page "/"
+@inject HttpClient Http
+@inject AuthService Auth
+@inject GameHubService Hub
+@inject NavigationManager Nav
+@implements IDisposable
+
+<PageTitle>ArtAttack — Live WebGL Drawing Competition</PageTitle>
+
+<section class="hero-grid">
+    <div>
+        <div class="hero-eyebrow">Live WebGL2 Drawing Arena</div>
+        <h1>Timed drawing competitions, judged live.</h1>
+        <p class="hero-lead">
+            Configure rooms with custom Drawer and Voter capacities. Compete on random categories and prompts,
+            draw on a WebGL2 canvas, and climb per-category leaderboards.
+        </p>
+
+        <div class="hero-actions">
+            <button class="btn btn-primary" @onclick="OpenCreateModal">Create room</button>
+
+            <div class="join-code-box">
+                <input type="text" placeholder="ROOM CODE" maxlength="6" @bind="_joinCode" />
+                <button class="btn btn-primary btn-sm" @onclick="() => QuickJoinByCodeAsync(ParticipantRole.Drawer)">Draw</button>
+                <button class="btn btn-secondary btn-sm" @onclick="() => QuickJoinByCodeAsync(ParticipantRole.Voter)">Vote</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="rules-list">
+        <div class="rule-row">
+            <span class="rule-num">01</span>
+            <div>
+                <strong>Vote to earn credits</strong>
+                <span>Watch artists sketch live, cast an anonymous vote, and receive +1 CR immediately.</span>
+            </div>
+        </div>
+        <div class="rule-row">
+            <span class="rule-num">02</span>
+            <div>
+                <strong>Spend credits to draw</strong>
+                <span>Enter a room as a Drawer against 2 or more competitors on a randomly assigned theme.</span>
+            </div>
+        </div>
+        <div class="rule-row">
+            <span class="rule-num">03</span>
+            <div>
+                <strong>Rank by category</strong>
+                <span>Winning rounds awards points directly to that match's category leaderboard.</span>
+            </div>
+        </div>
+    </div>
+</section>
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <div class="alert-banner alert-error">@_error</div>
+}
+
+<div class="section-head">
+    <div>
+        <h2>Active Rooms</h2>
+        <span class="meta-text">Join an open room as a Drawer or Voter</span>
+    </div>
+    <button class="btn btn-secondary btn-sm" @onclick="RefreshAllAsync">Refresh</button>
+</div>
+
+@if (!Auth.IsAuthenticated)
+{
+    <div class="empty-state">
+        <h3>Sign in to enter the arena</h3>
+        <p>Create an account with 2 starter credits to host rooms, draw on WebGL2, and vote in live rounds.</p>
+        <button class="btn btn-primary" @onclick="() => Layout?.OpenAuthModal()">Sign in or register</button>
+    </div>
+}
+else if (_rooms.Count == 0)
+{
+    <div class="empty-state">
+        <h3>No active rooms</h3>
+        <p>Open a room with your preferred Drawer and Voter limits, then share the 6-character code.</p>
+        <button class="btn btn-primary" @onclick="OpenCreateModal">Create first room</button>
+    </div>
+}
+else
+{
+    <div class="rooms-grid">
+        @foreach (var room in _rooms)
+        {
+            <div class="room-card">
+                <div class="room-card-top">
+                    <div>
+                        <h3>@room.Name</h3>
+                        <div class="meta-text">Host: @room.HostName &middot; <span class="mono">@room.RoomCode</span></div>
+                    </div>
+                    <span class="tag @(room.Phase == RoomPhase.Drawing ? "tag-solid" : "")">
+                        @if (room.Phase == RoomPhase.Drawing) { <span class="live-dot"></span> }
+                        @GetPhaseLabel(room.Phase)
+                    </span>
+                </div>
+
+                <div class="slot-bars">
+                    <div class="slot-box">
+                        <div class="slot-box-label">Drawers (-@room.EntryCreditCost CR)</div>
+                        <div class="slot-box-count">@room.CurrentDrawers / @room.MaxDrawers</div>
+                    </div>
+                    <div class="slot-box">
+                        <div class="slot-box-label">Voters (+1 CR)</div>
+                        <div class="slot-box-count">@room.CurrentVoters / @room.MaxVoters</div>
+                    </div>
+                </div>
+
+                <div class="meta-text mono">
+                    @(room.DrawSeconds)s round
+                    @if (!string.IsNullOrEmpty(room.CategoryName))
+                    {
+                        <span> &middot; @room.CategoryName</span>
+                    }
+                </div>
+
+                <div class="room-card-actions">
+                    <button class="btn btn-primary btn-sm"
+                            disabled="@(room.Phase != RoomPhase.Waiting || room.CurrentDrawers >= room.MaxDrawers)"
+                            @onclick="() => JoinRoomAsync(room.RoomCode, ParticipantRole.Drawer)">
+                        Join as Drawer
+                    </button>
+                    <button class="btn btn-secondary btn-sm"
+                            disabled="@(room.CurrentVoters >= room.MaxVoters)"
+                            @onclick="() => JoinRoomAsync(room.RoomCode, ParticipantRole.Voter)">
+                        Join as Voter
+                    </button>
+                </div>
+            </div>
+        }
+    </div>
+}
+
+<div class="section-head">
+    <div>
+        <h2>Recent Matches</h2>
+        <span class="meta-text">Completed competitions recorded in Supabase</span>
+    </div>
+    <a href="leaderboards" class="btn btn-secondary btn-sm">Leaderboards &rarr;</a>
+</div>
+
+@if (_recentMatches.Count == 0)
+{
+    <div class="card">
+        <span class="meta-text">No matches completed yet. Finish a round to publish results here.</span>
+    </div>
+}
+else
+{
+    <div class="matches-grid">
+        @foreach (var m in _recentMatches)
+        {
+            <div class="match-card">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                    <span class="tag">@m.CategoryName</span>
+                    <span class="meta-text mono">@m.CompletedAtUtc.ToLocalTime().ToString("MMM d, HH:mm")</span>
+                </div>
+                <div style="font-weight:600;margin-bottom:8px;">&ldquo;@m.ThemePrompt&rdquo;</div>
+                <div class="meta-text">
+                    Winner: <strong style="color:var(--ink);">@m.WinnerName</strong>
+                    <span class="mono">(@m.WinnerVotes votes &middot; @(m.TotalDrawers)D / @(m.TotalVoters)V)</span>
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@if (_showCreateModal)
+{
+    <div class="modal-backdrop" @onclick="() => _showCreateModal = false">
+        <div class="modal-card" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <div>
+                    <span class="tag">Room Configuration</span>
+                    <h2>Create competition room</h2>
+                </div>
+                <button class="icon-btn" @onclick="() => _showCreateModal = false" aria-label="Close">×</button>
+            </div>
+
+            @if (!string.IsNullOrEmpty(_modalError))
+            {
+                <div class="alert-banner alert-error">@_modalError</div>
+            }
+
+            <form @onsubmit="CreateRoomAsync">
+                <div class="form-group">
+                    <label>Room name</label>
+                    <input class="studio-input" @bind="_createReq.Name" maxlength="48" required />
+                </div>
+
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label>Max drawers (2–6)</label>
+                        <input type="number" class="studio-input mono" min="2" max="6" @bind="_createReq.MaxDrawers" />
+                    </div>
+                    <div class="form-group">
+                        <label>Max voters (1–20)</label>
+                        <input type="number" class="studio-input mono" min="1" max="20" @bind="_createReq.MaxVoters" />
+                    </div>
+                </div>
+
+                <div class="form-row-2">
+                    <div class="form-group">
+                        <label>Draw timer</label>
+                        <select class="studio-select" @bind="_createReq.DrawSeconds">
+                            <option value="45">45 seconds</option>
+                            <option value="60">60 seconds</option>
+                            <option value="90">90 seconds</option>
+                            <option value="120">120 seconds</option>
+                            <option value="180">180 seconds</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Drawer credit cost</label>
+                        <select class="studio-select" @bind="_createReq.EntryCreditCost">
+                            <option value="1">1 CR</option>
+                            <option value="2">2 CR</option>
+                            <option value="3">3 CR</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Category</label>
+                    <select class="studio-select" @bind="_selectedCategoryStr">
+                        <option value="">Random category each round</option>
+                        @foreach (var c in _categories)
+                        {
+                            <option value="@c.Id">@c.Name (@c.ThemeCount prompts)</option>
+                        }
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label>Starting role</label>
+                    <div class="segmented" style="margin-bottom:0">
+                        <button type="button" class="tab-btn @(_creatorRole == ParticipantRole.Drawer ? "active" : "")"
+                                @onclick="() => _creatorRole = ParticipantRole.Drawer">
+                            Drawer (-@_createReq.EntryCreditCost CR)
+                        </button>
+                        <button type="button" class="tab-btn @(_creatorRole == ParticipantRole.Voter ? "active" : "")"
+                                @onclick="() => _creatorRole = ParticipantRole.Voter">
+                            Voter (+1 CR)
+                        </button>
+                    </div>
+                </div>
+
+                <button type="submit" class="btn btn-primary btn-full" disabled="@_creating">
+                    @(_creating ? "Creating..." : "Create room")
+                </button>
+            </form>
+        </div>
+    </div>
+}
+
+@code {
+    [CascadingParameter] public MainLayout? Layout { get; set; }
+
+    private List<RoomSummaryDto> _rooms = new();
+    private List<CategoryDto> _categories = new();
+    private List<RecentMatchDto> _recentMatches = new();
+    private CreateRoomRequest _createReq = new();
+    private ParticipantRole _creatorRole = ParticipantRole.Drawer;
+    private string _selectedCategoryStr = string.Empty;
+    private string _joinCode = string.Empty;
+    private bool _showCreateModal;
+    private bool _creating;
+    private string? _error;
+    private string? _modalError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Auth.OnAuthStateChanged += HandleAuthChanged;
+        Hub.OnLobbyUpdated += HandleLobbyUpdated;
+
+        await LoadPublicDataAsync();
+        await SyncLobbyIfAuthenticatedAsync();
+    }
+
+    private async Task LoadPublicDataAsync()
+    {
+        try
+        {
+            _categories = await Http.GetFromJsonAsync<List<CategoryDto>>("api/categories") ?? new();
+            _recentMatches = await Http.GetFromJsonAsync<List<RecentMatchDto>>("api/matches/recent") ?? new();
+        }
+        catch { }
+    }
+
+    private async Task SyncLobbyIfAuthenticatedAsync()
+    {
+        if (!Auth.IsAuthenticated) return;
+        try
+        {
+            await Hub.EnsureConnectedAsync();
+            await Hub.RefreshLobbyAsync();
+            _rooms = Hub.LobbyRooms;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not connect to live server: {ex.Message}";
+        }
+    }
+
+    private async Task RefreshAllAsync()
+    {
+        _error = null;
+        await LoadPublicDataAsync();
+        await SyncLobbyIfAuthenticatedAsync();
+    }
+
+    private void OpenCreateModal()
+    {
+        _error = null;
+        _modalError = null;
+        if (!Auth.IsAuthenticated)
+        {
+            Layout?.OpenAuthModal();
+            return;
+        }
+
+        _createReq = new CreateRoomRequest
+        {
+            Name = $"{Auth.CurrentUser?.Username}'s Room",
+            MaxDrawers = 2,
+            MaxVoters = 4,
+            DrawSeconds = 90,
+            VoteSeconds = 30,
+            EntryCreditCost = 1
+        };
+        _creatorRole = (Auth.CurrentUser?.Credits ?? 0) >= 1
+            ? ParticipantRole.Drawer
+            : ParticipantRole.Voter;
+        _selectedCategoryStr = string.Empty;
+        _showCreateModal = true;
+    }
+
+    private async Task CreateRoomAsync()
+    {
+        _modalError = null;
+        _creating = true;
+        try
+        {
+            _createReq.FixedCategoryId = int.TryParse(_selectedCategoryStr, out var cid) ? cid : null;
+            var res = await Hub.CreateRoomAsync(_createReq, _creatorRole);
+            if (!res.Success || res.Room is null)
+            {
+                _modalError = res.Error ?? "Could not create room.";
+                return;
+            }
+
+            _showCreateModal = false;
+            Nav.NavigateTo($"/room/{res.Room.RoomCode}");
+        }
+        finally
+        {
+            _creating = false;
+        }
+    }
+
+    private async Task QuickJoinByCodeAsync(ParticipantRole role)
+    {
+        if (string.IsNullOrWhiteSpace(_joinCode))
+        {
+            _error = "Enter a 6-character room code first.";
+            return;
+        }
+        await JoinRoomAsync(_joinCode.Trim().ToUpperInvariant(), role);
+    }
+
+    private async Task JoinRoomAsync(string code, ParticipantRole role)
+    {
+        _error = null;
+        if (!Auth.IsAuthenticated)
+        {
+            Layout?.OpenAuthModal();
+            return;
+        }
+
+        var res = await Hub.JoinRoomAsync(code, role);
+        if (!res.Success || res.Room is null)
+        {
+            _error = res.Error ?? "Unable to join room.";
+            return;
+        }
+
+        Nav.NavigateTo($"/room/{res.Room.RoomCode}");
+    }
+
+    private void HandleLobbyUpdated(List<RoomSummaryDto> rooms)
+    {
+        _rooms = rooms;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleAuthChanged()
+    {
+        InvokeAsync(async () =>
+        {
+            await SyncLobbyIfAuthenticatedAsync();
+            StateHasChanged();
+        });
+    }
+
+    private static string GetPhaseLabel(RoomPhase p) => p switch
+    {
+        RoomPhase.Waiting => "Open",
+        RoomPhase.Drawing => "Drawing",
+        RoomPhase.Voting => "Voting",
+        RoomPhase.Results => "Results",
+        _ => p.ToString()
+    };
+
+    public void Dispose()
+    {
+        Auth.OnAuthStateChanged -= HandleAuthChanged;
+        Hub.OnLobbyUpdated -= HandleLobbyUpdated;
+    }
+}

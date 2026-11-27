@@ -1,0 +1,654 @@
+@page "/room/{RoomCode}"
+@inject AuthService Auth
+@inject GameHubService Hub
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@implements IDisposable
+
+<PageTitle>Room @RoomCode — ArtAttack</PageTitle>
+
+@if (!Auth.IsAuthenticated)
+{
+    <div class="empty-state">
+        <h3>Sign in to join room <span class="mono">@RoomCode.ToUpperInvariant()</span></h3>
+        <p>Authenticate first to participate as a Drawer or Voter.</p>
+        <button class="btn btn-primary" @onclick="() => Layout?.OpenAuthModal()">Sign in</button>
+    </div>
+}
+else if (_room is null)
+{
+    <div class="empty-state">
+        <h3>Join room <span class="mono">@RoomCode.ToUpperInvariant()</span></h3>
+        <p>Select your role. Drawers compete for category points; Voters judge anonymously and earn +1 CR.</p>
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <div class="alert-banner alert-error" style="max-width:440px;margin:0 auto 14px;">@_error</div>
+        }
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <button class="btn btn-primary" @onclick="() => JoinDirectAsync(ParticipantRole.Drawer)">Join as Drawer</button>
+            <button class="btn btn-secondary" @onclick="() => JoinDirectAsync(ParticipantRole.Voter)">Join as Voter (+1 CR)</button>
+            <a href="/" class="btn btn-ghost">Back to arena</a>
+        </div>
+    </div>
+}
+else
+{
+    var me = _room.Participants.FirstOrDefault(p => p.UserId == Auth.CurrentUser?.UserId);
+    var isHost = _room.HostUserId == Auth.CurrentUser?.UserId;
+    var drawers = _room.Participants.Where(p => p.Role == ParticipantRole.Drawer).ToList();
+    var voters = _room.Participants.Where(p => p.Role == ParticipantRole.Voter).ToList();
+
+    <div class="room-header-bar">
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+            <div>
+                <h2 style="font-size:1.15rem;">@_room.Name</h2>
+                <div class="meta-text mono">
+                    Round @(_room.RoundNumber == 0 ? 1 : _room.RoundNumber) &middot; Cost @_room.EntryCreditCost CR &middot; @(_room.DrawSeconds)s draw
+                </div>
+            </div>
+            <button class="room-code-chip" @onclick="CopyRoomCodeAsync" title="Copy room code">
+                <span>@_room.RoomCode</span>
+                <span style="color:var(--ink-muted);">@(_copied ? "COPIED" : "COPY")</span>
+            </button>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:10px;">
+            @if (me is not null)
+            {
+                <span class="tag @(me.Role == ParticipantRole.Drawer ? "tag-solid" : "")">
+                    @(me.Role == ParticipantRole.Drawer ? "Drawer" : "Voter")
+                </span>
+            }
+            <button class="btn btn-secondary btn-sm" @onclick="LeaveRoomAsync">Leave</button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert-banner alert-error">@_error</div>
+    }
+    @if (!string.IsNullOrEmpty(_notice))
+    {
+        <div class="alert-banner alert-solid">@_notice</div>
+    }
+
+    @* ===================== PHASE 1: WAITING LOBBY ===================== *@
+    @if (_room.Phase == RoomPhase.Waiting)
+    {
+        <div class="lobby-columns">
+            <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                    <div>
+                        <h3 style="font-size:1rem;">Drawers <span class="mono">(@drawers.Count/@_room.MaxDrawers)</span></h3>
+                        <span class="meta-text">Costs @_room.EntryCreditCost CR on round start</span>
+                    </div>
+                    @if (me?.Role == ParticipantRole.Voter)
+                    {
+                        <button class="btn btn-primary btn-sm"
+                                disabled="@(drawers.Count >= _room.MaxDrawers)"
+                                @onclick="() => SwitchRoleAsync(ParticipantRole.Drawer)">
+                            Switch to Drawer
+                        </button>
+                    }
+                </div>
+
+                <div class="participant-list">
+                    @foreach (var d in drawers)
+                    {
+                        <div class="participant-row @(d.UserId == Auth.CurrentUser?.UserId ? "is-me" : "")">
+                            <span>
+                                <strong>@d.Username</strong>
+                                @if (d.IsHost) { <span class="tag" style="margin-left:8px;">Host</span> }
+                            </span>
+                            <span class="meta-text mono">@d.Credits CR</span>
+                        </div>
+                    }
+                    @for (int i = drawers.Count; i < _room.MaxDrawers; i++)
+                    {
+                        <div class="participant-row is-empty">
+                            <span>Open drawer slot</span>
+                            <span class="mono">--</span>
+                        </div>
+                    }
+                </div>
+            </div>
+
+            <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                    <div>
+                        <h3 style="font-size:1rem;">Voters <span class="mono">(@voters.Count/@_room.MaxVoters)</span></h3>
+                        <span class="meta-text">Free to join &middot; +1 CR on vote</span>
+                    </div>
+                    @if (me?.Role == ParticipantRole.Drawer)
+                    {
+                        <button class="btn btn-secondary btn-sm"
+                                disabled="@(voters.Count >= _room.MaxVoters)"
+                                @onclick="() => SwitchRoleAsync(ParticipantRole.Voter)">
+                            Switch to Voter
+                        </button>
+                    }
+                </div>
+
+                <div class="participant-list">
+                    @foreach (var v in voters)
+                    {
+                        <div class="participant-row @(v.UserId == Auth.CurrentUser?.UserId ? "is-me" : "")">
+                            <span>
+                                <strong>@v.Username</strong>
+                                @if (v.IsHost) { <span class="tag" style="margin-left:8px;">Host</span> }
+                            </span>
+                            <span class="meta-text mono">@v.Credits CR</span>
+                        </div>
+                    }
+                    @for (int i = voters.Count; i < Math.Min(_room.MaxVoters, 6); i++)
+                    {
+                        <div class="participant-row is-empty">
+                            <span>Open voter slot</span>
+                            <span class="mono">--</span>
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+
+        <div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">
+            <div>
+                @if (drawers.Count < 2 || voters.Count < 1)
+                {
+                    <div style="font-weight:600;">Waiting for minimum players</div>
+                    <div class="meta-text">
+                        Requires at least <strong style="color:var(--ink);">2 Drawers</strong> (@drawers.Count joined) and <strong style="color:var(--ink);">1 Voter</strong> (@voters.Count joined).
+                        Share code <span class="mono">@_room.RoomCode</span> to invite players.
+                    </div>
+                }
+                else
+                {
+                    <div style="font-weight:600;">Ready to begin</div>
+                    <div class="meta-text">A random category and prompt will be revealed when the host starts.</div>
+                }
+            </div>
+
+            @if (isHost)
+            {
+                <button class="btn btn-primary"
+                        disabled="@(drawers.Count < 2 || voters.Count < 1)"
+                        @onclick="StartRoundAsync">
+                    Start competition
+                </button>
+            }
+            else
+            {
+                <span class="tag">Waiting for host</span>
+            }
+        </div>
+    }
+
+    @* ===================== PHASE 2: DRAWING ===================== *@
+    else if (_room.Phase == RoomPhase.Drawing)
+    {
+        <div class="prompt-banner">
+            <div>
+                <span class="tag tag-solid">@_room.CategoryName</span>
+                <div class="prompt-theme-text">&ldquo;@_room.ThemePrompt&rdquo;</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;">
+                @if (isHost)
+                {
+                    <button class="btn btn-secondary btn-sm" @onclick="EndDrawingEarlyAsync">End drawing early</button>
+                }
+                <div class="timer-box @(_room.SecondsRemaining <= 15 ? "urgent" : "")">
+                    <div class="timer-digits">@FormatTime(_room.SecondsRemaining)</div>
+                    <div class="timer-label">Drawing</div>
+                </div>
+            </div>
+        </div>
+
+        @if (me?.Role == ParticipantRole.Drawer)
+        {
+            var myCanvas = _room.Canvases.FirstOrDefault(c => c.DrawerId == me.UserId);
+            if (myCanvas is not null)
+            {
+                <div class="drawing-workspace">
+                    <div class="canvas-stage">
+                        <WebGlCanvas @ref="_drawerCanvasRef"
+                                     Strokes="@myCanvas.Strokes"
+                                     BackgroundHex="@myCanvas.BackgroundHex"
+                                     IsInteractive="true"
+                                     BrushColor="@_brushColor"
+                                     BrushSize="@_brushSize"
+                                     IsEraser="@_isEraser"
+                                     RenderVersion="@_renderVersion"
+                                     OnStrokeCompleted="HandleStrokeCompletedAsync" />
+                    </div>
+
+                    <div class="card studio-toolbar">
+                        <div>
+                            <div class="tool-section-title">Ink</div>
+                            <div class="swatch-grid">
+                                @foreach (var hex in _palette)
+                                {
+                                    <button class="swatch-btn @(!_isEraser && _brushColor == hex ? "active" : "")"
+                                            style="background:@hex"
+                                            @onclick="() => SelectColor(hex)"
+                                            title="@hex"></button>
+                                }
+                            </div>
+                            <div style="margin-top:10px;display:flex;align-items:center;gap:8px;">
+                                <input type="color" value="@_brushColor" @onchange="HandleCustomColorChanged"
+                                       style="width:30px;height:26px;border:1px solid var(--border-strong);border-radius:4px;background:transparent;cursor:pointer;padding:1px;" />
+                                <span class="meta-text mono">@_brushColor.ToUpperInvariant()</span>
+                            </div>
+                        </div>
+
+                        <div>
+                            <div class="tool-section-title">Stroke Width</div>
+                            <div class="size-row">
+                                @foreach (var (label, size, px) in _brushSizes)
+                                {
+                                    <button class="size-btn @(_brushSize == size ? "active" : "")"
+                                            @onclick="() => _brushSize = size"
+                                            title="@label">
+                                        <span class="size-dot" style="width:@(px)px;height:@(px)px;"></span>
+                                    </button>
+                                }
+                            </div>
+                        </div>
+
+                        <div>
+                            <div class="tool-section-title">Tools</div>
+                            <div class="tool-actions-grid">
+                                <button class="btn btn-sm @(!_isEraser ? "btn-primary" : "btn-secondary")" @onclick="() => _isEraser = false">Brush</button>
+                                <button class="btn btn-sm @(_isEraser ? "btn-primary" : "btn-secondary")" @onclick="() => _isEraser = true">Eraser</button>
+                                <button class="btn btn-secondary btn-sm" @onclick="UndoAsync">Undo</button>
+                                <button class="btn btn-secondary btn-sm" @onclick="ClearAsync">Clear</button>
+                            </div>
+                        </div>
+
+                        <div>
+                            <div class="tool-section-title">Paper</div>
+                            <div class="paper-row">
+                                @foreach (var bg in _paperColors)
+                                {
+                                    <button class="paper-btn @(myCanvas.BackgroundHex == bg ? "active" : "")"
+                                            style="background:@bg"
+                                            @onclick="() => SetPaperColorAsync(bg)"
+                                            title="Canvas paper @bg"></button>
+                                }
+                            </div>
+                        </div>
+
+                        <div style="border-top:1px solid var(--border);padding-top:12px;">
+                            <div class="meta-text mono">
+                                @voters.Count voter(s) spectating live
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            }
+        }
+        else
+        {
+            <div class="alert-banner">
+                Spectator view &mdash; artists are drawing live. Anonymous voting opens when the timer reaches zero (+1 CR reward).
+            </div>
+
+            <div class="art-gallery-grid">
+                @foreach (var canvas in _room.Canvases)
+                {
+                    <div class="art-card" @key="canvas.DrawerId">
+                        <WebGlCanvas Strokes="@canvas.Strokes"
+                                     BackgroundHex="@canvas.BackgroundHex"
+                                     IsInteractive="false"
+                                     RenderVersion="@_renderVersion" />
+                        <div class="art-card-footer">
+                            <strong>@canvas.DisplayName</strong>
+                            <span class="tag"><span class="live-dot"></span> @canvas.Strokes.Count strokes</span>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    }
+
+    @* ===================== PHASE 3: ANONYMOUS VOTING ===================== *@
+    else if (_room.Phase == RoomPhase.Voting)
+    {
+        var votedCount = voters.Count(v => v.HasVoted);
+
+        <div class="prompt-banner">
+            <div>
+                <span class="tag tag-solid">Anonymous Judging</span>
+                <div class="prompt-theme-text">@_room.CategoryName &mdash; &ldquo;@_room.ThemePrompt&rdquo;</div>
+                <div class="meta-text mono" style="margin-top:4px;">@votedCount / @voters.Count votes submitted</div>
+            </div>
+            <div class="timer-box @(_room.SecondsRemaining <= 10 ? "urgent" : "")">
+                <div class="timer-digits">@FormatTime(_room.SecondsRemaining)</div>
+                <div class="timer-label">Voting</div>
+            </div>
+        </div>
+
+        @if (me?.Role == ParticipantRole.Voter && me.HasVoted)
+        {
+            <div class="alert-banner alert-solid">
+                Vote recorded. +1 CR credited to your account. Waiting for remaining voters.
+            </div>
+        }
+        else if (me?.Role == ParticipantRole.Drawer)
+        {
+            <div class="alert-banner">
+                Drawing closed. Voters are judging the anonymous submissions.
+            </div>
+        }
+
+        <div class="art-gallery-grid">
+            @foreach (var canvas in _room.Canvases)
+            {
+                <div class="art-card" @key="canvas.DrawerId">
+                    <WebGlCanvas Strokes="@canvas.Strokes"
+                                 BackgroundHex="@canvas.BackgroundHex"
+                                 IsInteractive="false"
+                                 RenderVersion="@_renderVersion" />
+                    <div class="art-card-footer">
+                        <strong class="mono">@canvas.DisplayName</strong>
+                        @if (me?.Role == ParticipantRole.Voter)
+                        {
+                            <button class="btn btn-primary btn-sm"
+                                    disabled="@(me.HasVoted || _votingBusy)"
+                                    @onclick="() => CastVoteAsync(canvas.DrawerId)">
+                                @(me.HasVoted ? "Voted" : "Vote (+1 CR)")
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+
+    @* ===================== PHASE 4: RESULTS ===================== *@
+    else if (_room.Phase == RoomPhase.Results && _room.LastResult is not null)
+    {
+        var res = _room.LastResult;
+        var winners = res.Rankings.Where(r => r.IsWinner).ToList();
+        var winnerNames = string.Join(" & ", winners.Select(w => w.DrawerName));
+
+        <div class="prompt-banner inverted">
+            <div>
+                <span class="tag" style="background:transparent;color:#fafafa;border-color:#52525b;">Round Winner</span>
+                <div class="prompt-theme-text">@winnerNames &mdash; @res.CategoryName</div>
+                <div class="meta-text" style="margin-top:4px;">
+                    &ldquo;@res.ThemePrompt&rdquo; &middot; <span class="mono">+@res.WinnerPointsAwarded pts</span> awarded in @res.CategoryName
+                </div>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                <a href="leaderboards" class="btn btn-secondary btn-sm">Leaderboards</a>
+                @if (isHost)
+                {
+                    <button class="btn btn-secondary btn-sm" style="background:#fafafa;color:#0a0a0a;border-color:#fafafa;" @onclick="NextRoundAsync">
+                        Next round &rarr;
+                    </button>
+                }
+            </div>
+        </div>
+
+        <div class="art-gallery-grid">
+            @foreach (var sub in res.Rankings)
+            {
+                <div class="art-card @(sub.IsWinner ? "winner-card" : "")" @key="sub.DrawerId">
+                    <WebGlCanvas Strokes="@sub.Canvas.Strokes"
+                                 BackgroundHex="@sub.Canvas.BackgroundHex"
+                                 IsInteractive="false"
+                                 RenderVersion="@_renderVersion" />
+                    <div class="art-card-footer">
+                        <div>
+                            <div style="font-weight:600;">
+                                <span class="mono" style="margin-right:6px;">#@sub.Rank</span>@sub.DrawerName
+                            </div>
+                            <div class="meta-text mono">@sub.Votes vote(s)</div>
+                        </div>
+                        <span class="tag @(sub.IsWinner ? "tag-solid" : "")">
+                            +@sub.PointsEarned pts
+                        </span>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+}
+
+@code {
+    [Parameter] public string RoomCode { get; set; } = string.Empty;
+    [CascadingParameter] public MainLayout? Layout { get; set; }
+
+    private RoomStateDto? _room;
+    private WebGlCanvas? _drawerCanvasRef;
+    private int _renderVersion;
+    private string? _error;
+    private string? _notice;
+    private bool _copied;
+    private bool _votingBusy;
+
+    private string _brushColor = "#0A0A0A";
+    private float _brushSize = 0.010f;
+    private bool _isEraser;
+
+    private readonly string[] _palette =
+    {
+        "#0A0A0A", "#52525B", "#A1A1AA", "#FFFFFF", "#EF4444", "#F97316", "#EAB308", "#22C55E",
+        "#06B6D4", "#3B82F6", "#6366F1", "#A855F7", "#EC4899", "#92400E", "#14B8A6", "#F43F5E"
+    };
+
+    private readonly (string Label, float Size, int DotPx)[] _brushSizes =
+    {
+        ("Fine", 0.005f, 5),
+        ("Medium", 0.010f, 10),
+        ("Thick", 0.020f, 15),
+        ("Broad", 0.036f, 21)
+    };
+
+    private readonly string[] _paperColors = { "#FFFFFF", "#F4F4F5", "#E4E4E7", "#0A0A0A" };
+
+    protected override async Task OnInitializedAsync()
+    {
+        Hub.OnRoomStateUpdated += HandleRoomStateUpdated;
+        Hub.OnStrokeAdded += HandleStrokeAdded;
+        Hub.OnCanvasReplaced += HandleCanvasReplaced;
+        Hub.OnTimerTick += HandleTimerTick;
+
+        if (Hub.CurrentRoom is not null &&
+            Hub.CurrentRoom.RoomCode.Equals(RoomCode, StringComparison.OrdinalIgnoreCase))
+        {
+            _room = Hub.CurrentRoom;
+        }
+        else if (Auth.IsAuthenticated)
+        {
+            try { await Hub.EnsureConnectedAsync(); } catch { }
+        }
+    }
+
+    private async Task JoinDirectAsync(ParticipantRole role)
+    {
+        _error = null;
+        var res = await Hub.JoinRoomAsync(RoomCode, role);
+        if (!res.Success)
+        {
+            _error = res.Error ?? "Could not join room.";
+            return;
+        }
+        _room = res.Room;
+        _renderVersion++;
+    }
+
+    private async Task SwitchRoleAsync(ParticipantRole newRole)
+    {
+        _error = null;
+        var res = await Hub.SwitchRoleAsync(RoomCode, newRole);
+        if (!res.Success) _error = res.Error;
+    }
+
+    private async Task StartRoundAsync()
+    {
+        _error = null;
+        _notice = null;
+        var res = await Hub.StartRoundAsync(RoomCode);
+        if (!res.Success) _error = res.Error;
+    }
+
+    private async Task EndDrawingEarlyAsync()
+    {
+        _error = null;
+        var res = await Hub.EndDrawingEarlyAsync(RoomCode);
+        if (!res.Success) _error = res.Error;
+    }
+
+    private async Task NextRoundAsync()
+    {
+        _error = null;
+        _notice = null;
+        var res = await Hub.NextRoundAsync(RoomCode);
+        if (!res.Success) _error = res.Error;
+    }
+
+    private async Task LeaveRoomAsync()
+    {
+        await Hub.LeaveRoomAsync();
+        Nav.NavigateTo("/");
+    }
+
+    private void SelectColor(string hex)
+    {
+        _brushColor = hex;
+        _isEraser = false;
+    }
+
+    private void HandleCustomColorChanged(ChangeEventArgs e)
+    {
+        if (e.Value is string hex && !string.IsNullOrWhiteSpace(hex))
+        {
+            _brushColor = hex;
+            _isEraser = false;
+        }
+    }
+
+    private async Task HandleStrokeCompletedAsync(DrawingStroke stroke)
+    {
+        await Hub.SendStrokeAsync(RoomCode, stroke);
+    }
+
+    private async Task UndoAsync()
+    {
+        if (_room is null || Auth.CurrentUser is null) return;
+        var myCanvas = _room.Canvases.FirstOrDefault(c => c.DrawerId == Auth.CurrentUser.UserId);
+        if (myCanvas is not null && myCanvas.Strokes.Count > 0)
+        {
+            myCanvas.Strokes.RemoveAt(myCanvas.Strokes.Count - 1);
+            _renderVersion++;
+            if (_drawerCanvasRef is not null) await _drawerCanvasRef.RedrawAsync();
+        }
+        await Hub.UndoStrokeAsync(RoomCode);
+    }
+
+    private async Task ClearAsync()
+    {
+        if (_room is null || Auth.CurrentUser is null) return;
+        var myCanvas = _room.Canvases.FirstOrDefault(c => c.DrawerId == Auth.CurrentUser.UserId);
+        if (myCanvas is not null)
+        {
+            myCanvas.Strokes.Clear();
+            _renderVersion++;
+            if (_drawerCanvasRef is not null) await _drawerCanvasRef.RedrawAsync();
+        }
+        await Hub.ClearCanvasAsync(RoomCode);
+    }
+
+    private async Task SetPaperColorAsync(string hex)
+    {
+        if (_room is null || Auth.CurrentUser is null) return;
+        var myCanvas = _room.Canvases.FirstOrDefault(c => c.DrawerId == Auth.CurrentUser.UserId);
+        if (myCanvas is not null)
+        {
+            myCanvas.BackgroundHex = hex;
+            _renderVersion++;
+            if (_drawerCanvasRef is not null) await _drawerCanvasRef.RedrawAsync();
+        }
+        await Hub.SetCanvasBackgroundAsync(RoomCode, hex);
+    }
+
+    private async Task CastVoteAsync(Guid drawerId)
+    {
+        _error = null;
+        _votingBusy = true;
+        try
+        {
+            var res = await Hub.CastVoteAsync(RoomCode, drawerId);
+            if (!res.Success)
+                _error = res.Error ?? "Vote failed.";
+            else
+                _notice = "Vote counted. +1 CR added to your balance.";
+        }
+        finally
+        {
+            _votingBusy = false;
+        }
+    }
+
+    private async Task CopyRoomCodeAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("artAttackWebGL.copyText", RoomCode.ToUpperInvariant());
+            _copied = true;
+            StateHasChanged();
+            await Task.Delay(1500);
+            _copied = false;
+            StateHasChanged();
+        }
+        catch { }
+    }
+
+    private void HandleRoomStateUpdated(RoomStateDto state)
+    {
+        if (!state.RoomCode.Equals(RoomCode, StringComparison.OrdinalIgnoreCase)) return;
+        _room = state;
+        _renderVersion++;
+        if (state.Phase == RoomPhase.Waiting) _notice = null;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleStrokeAdded(Guid drawerId, DrawingStroke stroke)
+    {
+        if (_room is null) return;
+        if (Auth.CurrentUser?.UserId == drawerId) return;
+        _renderVersion++;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleCanvasReplaced(Guid drawerId, CanvasSnapshot snapshot)
+    {
+        if (_room is null) return;
+        _renderVersion++;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleTimerTick(RoomPhase phase, int seconds)
+    {
+        if (_room is null) return;
+        _room.Phase = phase;
+        _room.SecondsRemaining = seconds;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private static string FormatTime(int seconds)
+    {
+        var m = seconds / 60;
+        var s = seconds % 60;
+        return $"{m}:{s:D2}";
+    }
+
+    public void Dispose()
+    {
+        Hub.OnRoomStateUpdated -= HandleRoomStateUpdated;
+        Hub.OnStrokeAdded -= HandleStrokeAdded;
+        Hub.OnCanvasReplaced -= HandleCanvasReplaced;
+        Hub.OnTimerTick -= HandleTimerTick;
+    }
+}

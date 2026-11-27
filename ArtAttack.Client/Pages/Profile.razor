@@ -1,0 +1,84 @@
+@page "/profile"
+@inject AuthService Auth
+
+<PageTitle>Profile — ArtAttack</PageTitle>
+
+@if (!Auth.IsAuthenticated)
+{
+    <div class="empty-state">
+        <h3>Sign in to view your profile</h3>
+        <p>Track credits, competition wins, and per-category rankings.</p>
+        <button class="btn btn-primary" @onclick="() => Layout?.OpenAuthModal()">Sign in</button>
+    </div>
+}
+else if (_profile is null)
+{
+    <div class="card"><span class="meta-text mono">Loading profile...</span></div>
+}
+else
+{
+    <div class="section-head">
+        <div>
+            <h1 style="font-size:1.7rem;">@_profile.Username</h1>
+            <span class="meta-text">Artist statistics &amp; category standings</span>
+        </div>
+        <a href="/" class="btn btn-primary btn-sm">Enter arena</a>
+    </div>
+
+    <div class="stats-grid">
+        <div class="stat-card">
+            <div class="stat-label">Credits</div>
+            <div class="stat-value">@_profile.Credits</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Wins</div>
+            <div class="stat-value">@_profile.TotalWins</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Matches Drawn</div>
+            <div class="stat-value">@_profile.TotalMatchesDrawn</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Votes Cast</div>
+            <div class="stat-value">@_profile.TotalVotesCast</div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3 style="font-size:1rem;margin-bottom:14px;">Category Standings</h3>
+        @if (_profile.CategoryRanks.Count == 0)
+        {
+            <span class="meta-text">No category points recorded yet. Complete a match as a Drawer to appear here.</span>
+        }
+        else
+        {
+            <div class="matches-grid">
+                @foreach (var rank in _profile.CategoryRanks)
+                {
+                    <div class="match-card">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                            <span class="tag">@rank.CategoryName</span>
+                            <span class="meta-text mono">@rank.Wins win(s)</span>
+                        </div>
+                        <div class="mono" style="font-size:1.45rem;font-weight:600;">
+                            @rank.Points <span class="meta-text" style="font-size:0.8rem;">pts</span>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [CascadingParameter] public MainLayout? Layout { get; set; }
+    private UserProfileDto? _profile;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Auth.IsAuthenticated)
+        {
+            _profile = await Auth.RefreshProfileAsync();
+        }
+    }
+}

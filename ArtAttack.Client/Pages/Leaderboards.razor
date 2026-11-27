@@ -1,0 +1,112 @@
+@page "/leaderboards"
+@inject HttpClient Http
+
+<PageTitle>Leaderboards — ArtAttack</PageTitle>
+
+<div class="section-head">
+    <div>
+        <h1 style="font-size:1.7rem;">Leaderboards</h1>
+        <span class="meta-text">Points awarded per category for completed drawing competitions</span>
+    </div>
+    <button class="btn btn-secondary btn-sm" @onclick="LoadAsync">Refresh</button>
+</div>
+
+<div class="category-tabs">
+    <button class="cat-tab @(_selectedCategoryId is null ? "active" : "")" @onclick="() => _selectedCategoryId = null">
+        Overall
+    </button>
+    @foreach (var cat in _categoryBoards)
+    {
+        <button class="cat-tab @(_selectedCategoryId == cat.CategoryId ? "active" : "")"
+                @onclick="() => _selectedCategoryId = cat.CategoryId">
+            @cat.CategoryName
+        </button>
+    }
+</div>
+
+@if (_loading)
+{
+    <div class="card"><span class="meta-text mono">Loading standings...</span></div>
+}
+else
+{
+    var entries = _selectedCategoryId is null
+        ? _overall
+        : _categoryBoards.FirstOrDefault(c => c.CategoryId == _selectedCategoryId)?.Entries ?? new();
+
+    var title = _selectedCategoryId is null
+        ? "Overall Standings"
+        : $"{_categoryBoards.First(c => c.CategoryId == _selectedCategoryId).CategoryName}";
+
+    <div class="card" style="padding:0;overflow:hidden;">
+        <div style="padding:16px 18px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+            <h3 style="font-size:1rem;">@title</h3>
+            <span class="meta-text mono">@entries.Count ranked</span>
+        </div>
+
+        @if (entries.Count == 0)
+        {
+            <div style="padding:48px 18px;text-align:center;" class="meta-text">
+                No entries recorded in this category yet.
+            </div>
+        }
+        else
+        {
+            <table class="leaderboard-table">
+                <thead>
+                    <tr>
+                        <th style="width:72px;">Rank</th>
+                        <th>Artist</th>
+                        <th>Points</th>
+                        <th>Wins</th>
+                        <th>Matches</th>
+                        <th>Win Rate</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in entries)
+                    {
+                        var winRate = row.MatchesPlayed > 0
+                            ? $"{(int)Math.Round(100.0 * row.Wins / row.MatchesPlayed)}%"
+                            : "0%";
+                        <tr>
+                            <td>
+                                <span class="rank-badge @(row.Rank == 1 ? "rank-1" : "")">
+                                    @row.Rank.ToString("D2")
+                                </span>
+                            </td>
+                            <td style="font-weight:600;">@row.Username</td>
+                            <td class="mono" style="font-weight:600;">@row.Points</td>
+                            <td class="mono">@row.Wins</td>
+                            <td class="mono">@row.MatchesPlayed</td>
+                            <td class="mono meta-text">@winRate</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+}
+
+@code {
+    private List<CategoryLeaderboardDto> _categoryBoards = new();
+    private List<LeaderboardEntryDto> _overall = new();
+    private int? _selectedCategoryId;
+    private bool _loading = true;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            _categoryBoards = await Http.GetFromJsonAsync<List<CategoryLeaderboardDto>>("api/leaderboards") ?? new();
+            _overall = await Http.GetFromJsonAsync<List<LeaderboardEntryDto>>("api/leaderboards/overall") ?? new();
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+}

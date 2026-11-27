@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="ArtAttack.Client/ArtAttack.Client.csproj" />
+  <Project Path="ArtAttack.Server/ArtAttack.Server.csproj" />
+  <Project Path="ArtAttack.Shared/ArtAttack.Shared.csproj" />
+</Solution>

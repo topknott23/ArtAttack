@@ -1,0 +1,89 @@
+@inherits LayoutComponentBase
+@inject AuthService Auth
+@inject GameHubService Hub
+@inject NavigationManager Nav
+@implements IDisposable
+
+<div class="studio-shell">
+    <header class="topbar">
+        <div class="topbar-inner">
+            <a href="/" class="brand">
+                <span class="brand-mark" aria-hidden="true"></span>
+                <span class="brand-name">ArtAttack</span>
+                <span class="brand-tag">WEBGL2</span>
+            </a>
+
+            <nav class="main-nav">
+                <NavLink href="" Match="NavLinkMatch.All" class="nav-item">Arena</NavLink>
+                <NavLink href="leaderboards" class="nav-item">Leaderboards</NavLink>
+                @if (Auth.IsAuthenticated)
+                {
+                    <NavLink href="profile" class="nav-item">Profile</NavLink>
+                }
+            </nav>
+
+            <div class="topbar-actions">
+                @if (Auth.IsAuthenticated && Auth.CurrentUser is not null)
+                {
+                    <div class="credit-pill" title="Spend credits to draw. Earn credits by voting.">
+                        <span>@Auth.CurrentUser.Credits</span>
+                        <span class="credit-label">CR</span>
+                    </div>
+                    <a href="profile" class="user-chip">
+                        <span class="avatar-dot">@Auth.CurrentUser.Username[0].ToString().ToUpperInvariant()</span>
+                        <span>@Auth.CurrentUser.Username</span>
+                    </a>
+                    <button class="btn btn-ghost btn-sm" @onclick="SignOutAsync">Sign out</button>
+                }
+                else
+                {
+                    <button class="btn btn-primary btn-sm" @onclick="OpenAuthModal">Sign in</button>
+                }
+            </div>
+        </div>
+    </header>
+
+    <main class="main-container">
+        <CascadingValue Value="this">
+            @Body
+        </CascadingValue>
+    </main>
+
+    <AuthModal IsOpen="@_showAuthModal"
+               OnClose="() => _showAuthModal = false"
+               OnAuthenticated="StateHasChanged" />
+</div>
+
+@code {
+    private bool _showAuthModal;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Auth.OnAuthStateChanged += HandleAuthChanged;
+        await Auth.InitializeAsync();
+        if (Auth.IsAuthenticated)
+        {
+            try { await Hub.EnsureConnectedAsync(); } catch { }
+        }
+    }
+
+    public void OpenAuthModal()
+    {
+        _showAuthModal = true;
+        StateHasChanged();
+    }
+
+    private async Task SignOutAsync()
+    {
+        await Hub.DisconnectAsync();
+        await Auth.LogoutAsync();
+        Nav.NavigateTo("/");
+    }
+
+    private void HandleAuthChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Auth.OnAuthStateChanged -= HandleAuthChanged;
+    }
+}

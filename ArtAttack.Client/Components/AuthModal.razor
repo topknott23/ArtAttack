@@ -1,0 +1,102 @@
+@inject AuthService Auth
+@inject GameHubService Hub
+
+@if (IsOpen)
+{
+    <div class="modal-backdrop" @onclick="Close">
+        <div class="modal-card" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <div>
+                    <span class="tag">Account</span>
+                    <h2>@(_isRegister ? "Create an account" : "Sign in")</h2>
+                </div>
+                <button class="icon-btn" @onclick="Close" aria-label="Close">×</button>
+            </div>
+
+            <div class="segmented">
+                <button class="tab-btn @(!_isRegister ? "active" : "")" @onclick="() => SwitchMode(false)">Sign in</button>
+                <button class="tab-btn @(_isRegister ? "active" : "")" @onclick="() => SwitchMode(true)">Register</button>
+            </div>
+
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <div class="alert-banner alert-error">@_error</div>
+            }
+
+            <form @onsubmit="SubmitAsync">
+                <div class="form-group">
+                    <label>Username</label>
+                    <input type="text" class="studio-input" placeholder="e.g. studio_nine" @bind="_username" maxlength="24" required />
+                </div>
+
+                <div class="form-group">
+                    <label>Password</label>
+                    <input type="password" class="studio-input" placeholder="Minimum 4 characters" @bind="_password" required />
+                </div>
+
+                @if (_isRegister)
+                {
+                    <div class="note-box">
+                        New accounts start with <strong class="mono">2 CR</strong>. Judge any match as a voter to earn additional credits.
+                    </div>
+                }
+
+                <button type="submit" class="btn btn-primary btn-full" disabled="@_busy">
+                    @(_busy ? "Please wait..." : (_isRegister ? "Create account" : "Continue"))
+                </button>
+            </form>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnAuthenticated { get; set; }
+
+    private bool _isRegister = true;
+    private string _username = string.Empty;
+    private string _password = string.Empty;
+    private string? _error;
+    private bool _busy;
+
+    private void SwitchMode(bool register)
+    {
+        _isRegister = register;
+        _error = null;
+    }
+
+    private async Task SubmitAsync()
+    {
+        _error = null;
+        _busy = true;
+        try
+        {
+            var (ok, err) = _isRegister
+                ? await Auth.RegisterAsync(_username, _password)
+                : await Auth.LoginAsync(_username, _password);
+
+            if (!ok)
+            {
+                _error = err ?? "Authentication failed.";
+                return;
+            }
+
+            await Hub.EnsureConnectedAsync();
+            _username = string.Empty;
+            _password = string.Empty;
+            await OnAuthenticated.InvokeAsync();
+            await OnClose.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private Task Close() => OnClose.InvokeAsync();
+}
