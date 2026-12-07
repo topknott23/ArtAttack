@@ -99,6 +99,7 @@ app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapStaticAssets();
 app.MapArtAttackApis();
 app.MapHub<GameHub>("/hubs/game");
 app.MapFallbackToFile("index.html");
