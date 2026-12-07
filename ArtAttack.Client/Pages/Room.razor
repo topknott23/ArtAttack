@@ -430,6 +430,9 @@ else
     private string? _notice;
     private bool _copied;
     private bool _votingBusy;
+    private DateTime _lastServerUpdateUtc = DateTime.UtcNow;
+    private System.Threading.Timer? _syncWatchdog;
+    private bool _syncInFlight;
 
     private string _brushColor = "#0A0A0A";
     private float _brushSize = 0.010f;
@@ -462,10 +465,34 @@ else
             Hub.CurrentRoom.RoomCode.Equals(RoomCode, StringComparison.OrdinalIgnoreCase))
         {
             _room = Hub.CurrentRoom;
+            _lastServerUpdateUtc = DateTime.UtcNow;
         }
         else if (Auth.IsAuthenticated)
         {
             try { await Hub.EnsureConnectedAsync(); } catch { }
+        }
+
+        // Watchdog resyncs authoritative room state & group membership if a background tab or proxy drops a tick
+        _syncWatchdog = new System.Threading.Timer(_ =>
+        {
+            _ = InvokeAsync(CheckSyncWatchdogAsync);
+        }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+    }
+
+    private async Task CheckSyncWatchdogAsync()
+    {
+        if (_room is null || _syncInFlight || !Auth.IsAuthenticated) return;
+        if ((DateTime.UtcNow - _lastServerUpdateUtc).TotalSeconds < 2.5) return;
+
+        _syncInFlight = true;
+        try
+        {
+            await Hub.SyncRoomStateAsync(RoomCode);
+        }
+        catch { }
+        finally
+        {
+            _syncInFlight = false;
         }
     }
 
@@ -606,6 +633,7 @@ else
     {
         if (!state.RoomCode.Equals(RoomCode, StringComparison.OrdinalIgnoreCase)) return;
         _room = state;
+        _lastServerUpdateUtc = DateTime.UtcNow;
         _renderVersion++;
         if (state.Phase != RoomPhase.Voting) _notice = null;
         InvokeAsync(StateHasChanged);
@@ -629,9 +657,18 @@ else
     private void HandleTimerTick(RoomPhase phase, int seconds)
     {
         if (_room is null) return;
+        _lastServerUpdateUtc = DateTime.UtcNow;
+        var phaseChanged = _room.Phase != phase;
         _room.Phase = phase;
         _room.SecondsRemaining = seconds;
-        InvokeAsync(StateHasChanged);
+        InvokeAsync(async () =>
+        {
+            if (phaseChanged)
+            {
+                try { await Hub.SyncRoomStateAsync(RoomCode); } catch { }
+            }
+            StateHasChanged();
+        });
     }
 
     private static string FormatTime(int seconds)
@@ -643,6 +680,7 @@ else
 
     public void Dispose()
     {
+        _syncWatchdog?.Dispose();
         Hub.OnRoomStateUpdated -= HandleRoomStateUpdated;
         Hub.OnStrokeAdded -= HandleStrokeAdded;
         Hub.OnCanvasReplaced -= HandleCanvasReplaced;

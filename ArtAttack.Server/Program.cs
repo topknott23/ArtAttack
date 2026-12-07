@@ -71,6 +71,8 @@ builder.Services.AddAuthorization();
 builder.Services.AddSignalR(options =>
 {
     options.MaximumReceiveMessageSize = 1024 * 1024; // 1 MB
+    options.KeepAliveInterval = TimeSpan.FromSeconds(10);
+    options.ClientTimeoutInterval = TimeSpan.FromSeconds(60);
 });
 
 builder.Services.AddSingleton<PasswordHasher<AppUser>>();

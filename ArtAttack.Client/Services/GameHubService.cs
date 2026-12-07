@@ -100,6 +100,14 @@ public class GameHubService : IAsyncDisposable
                 OnTimerTick?.Invoke(phase, secs);
             });
 
+            _hub.Reconnected += async _ =>
+            {
+                if (CurrentRoom is not null)
+                {
+                    try { await SyncRoomStateAsync(CurrentRoom.RoomCode); } catch { }
+                }
+            };
+
             await _hub.StartAsync();
             await RefreshLobbyAsync();
         }
@@ -130,6 +138,15 @@ public class GameHubService : IAsyncDisposable
         await EnsureConnectedAsync();
         if (_hub is null) return RoomActionResult.Fail("Sign in to join a room.");
         var res = await _hub.InvokeAsync<RoomActionResult>("JoinRoom", roomCode);
+        HandleActionResult(res);
+        return res;
+    }
+
+    public async Task<RoomActionResult> SyncRoomStateAsync(string roomCode)
+    {
+        await EnsureConnectedAsync();
+        if (_hub is null) return RoomActionResult.Fail("Not connected.");
+        var res = await _hub.InvokeAsync<RoomActionResult>("SyncRoomState", roomCode);
         HandleActionResult(res);
         return res;
     }

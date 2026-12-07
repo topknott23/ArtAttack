@@ -158,6 +158,35 @@ public class RoomManagerService
         return RoomActionResult.Ok(state);
     }
 
+    public async Task<RoomActionResult> SyncRoomStateAsync(Guid userId, string connectionId, string roomCode)
+    {
+        if (string.IsNullOrWhiteSpace(roomCode))
+            return RoomActionResult.Fail("Room code is required.");
+
+        roomCode = roomCode.Trim().ToUpperInvariant();
+        if (!_rooms.TryGetValue(roomCode, out var room))
+            return RoomActionResult.Fail("Room not found.");
+
+        RoomStateDto state;
+        bool isMember;
+        lock (room.SyncLock)
+        {
+            var participant = room.Participants.FirstOrDefault(p => p.UserId == userId);
+            isMember = participant is not null;
+            if (participant is not null)
+                participant.ConnectionId = connectionId;
+            state = room.ToStateDto();
+        }
+
+        if (isMember)
+        {
+            _connections[connectionId] = (userId, roomCode);
+            await _hubContext.Groups.AddToGroupAsync(connectionId, GroupName(roomCode));
+        }
+
+        return RoomActionResult.Ok(state);
+    }
+
     public async Task<RoomActionResult> StartNextRoundAsync(Guid requesterId, string roomCode)
     {
         if (!_rooms.TryGetValue(roomCode.Trim().ToUpperInvariant(), out var room))
@@ -465,14 +494,18 @@ public class RoomManagerService
         if (!_rooms.TryGetValue(info.RoomCode, out var room)) return;
 
         bool removeRoom = false;
+        bool changed = false;
         lock (room.SyncLock)
         {
-            room.Participants.RemoveAll(p => p.ConnectionId == connectionId || p.UserId == info.UserId);
+            // Only remove if this exact connection is still the participant's active connection
+            // (prevents a stale dropped socket from kicking a freshly reconnected player).
+            var removed = room.Participants.RemoveAll(p => p.ConnectionId == connectionId);
+            changed = removed > 0;
             if (room.Participants.Count == 0)
             {
                 removeRoom = true;
             }
-            else if (room.HostUserId == info.UserId)
+            else if (changed && room.HostUserId == info.UserId)
             {
                 room.HostUserId = room.Participants[0].UserId;
             }
@@ -482,10 +515,11 @@ public class RoomManagerService
 
         if (removeRoom)
             _rooms.TryRemove(info.RoomCode, out _);
-        else
+        else if (changed)
             await BroadcastRoomStateAsync(room);
 
-        await BroadcastLobbyUpdatedAsync();
+        if (changed || removeRoom)
+            await BroadcastLobbyUpdatedAsync();
     }
 
     public async Task TickAllRoomsAsync()

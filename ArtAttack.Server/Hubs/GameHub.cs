@@ -39,6 +39,12 @@ public class GameHub : Hub
         return _rooms.JoinRoomAsync(userId, username, Context.ConnectionId, roomCode);
     }
 
+    public Task<RoomActionResult> SyncRoomState(string roomCode)
+    {
+        var (userId, _) = GetCurrentUser();
+        return _rooms.SyncRoomStateAsync(userId, Context.ConnectionId, roomCode);
+    }
+
     public Task LeaveRoom() => _rooms.LeaveCurrentRoomAsync(Context.ConnectionId);
 
     public Task<RoomActionResult> StartNextRound(string roomCode)
