@@ -8,6 +8,7 @@ public class GameHubService : IAsyncDisposable
 {
     private readonly NavigationManager _nav;
     private readonly AuthService _auth;
+    private readonly SemaphoreSlim _connectLock = new(1, 1);
     private HubConnection? _hub;
     private string? _connectedToken;
 
@@ -32,69 +33,80 @@ public class GameHubService : IAsyncDisposable
         if (!_auth.IsAuthenticated || _auth.CurrentUser is null)
             return;
 
-        if (_hub is not null && _hub.State == HubConnectionState.Connected && _connectedToken == _auth.CurrentUser.Token)
-            return;
-
-        await DisconnectAsync();
-
-        var token = _auth.CurrentUser.Token;
-        _connectedToken = token;
-
-        _hub = new HubConnectionBuilder()
-            .WithUrl(_nav.ToAbsoluteUri("/hubs/game"), options =>
-            {
-                options.AccessTokenProvider = () => Task.FromResult<string?>(token);
-            })
-            .WithAutomaticReconnect()
-            .Build();
-
-        _hub.On<List<RoomSummaryDto>>("LobbyUpdated", rooms =>
+        await _connectLock.WaitAsync();
+        try
         {
-            LobbyRooms = rooms;
-            OnLobbyUpdated?.Invoke(rooms);
-        });
+            if (!_auth.IsAuthenticated || _auth.CurrentUser is null)
+                return;
 
-        _hub.On<RoomStateDto>("RoomStateUpdated", state =>
-        {
-            CurrentRoom = state;
-            OnRoomStateUpdated?.Invoke(state);
-        });
+            if (_hub is not null && _hub.State == HubConnectionState.Connected && _connectedToken == _auth.CurrentUser.Token)
+                return;
 
-        _hub.On<Guid, DrawingStroke>("StrokeAdded", (drawerId, stroke) =>
-        {
-            if (CurrentRoom is not null)
-            {
-                var canvas = CurrentRoom.Canvases.FirstOrDefault(c => c.DrawerId == drawerId);
-                if (canvas is not null && !canvas.Strokes.Any(s => s.StrokeId == stroke.StrokeId))
+            await DisconnectInternalAsync();
+
+            var token = _auth.CurrentUser.Token;
+            _connectedToken = token;
+
+            _hub = new HubConnectionBuilder()
+                .WithUrl(_nav.ToAbsoluteUri("/hubs/game"), options =>
                 {
-                    canvas.Strokes.Add(stroke);
+                    options.AccessTokenProvider = () => Task.FromResult<string?>(token);
+                })
+                .WithAutomaticReconnect()
+                .Build();
+
+            _hub.On<List<RoomSummaryDto>>("LobbyUpdated", rooms =>
+            {
+                LobbyRooms = rooms;
+                OnLobbyUpdated?.Invoke(rooms);
+            });
+
+            _hub.On<RoomStateDto>("RoomStateUpdated", state =>
+            {
+                CurrentRoom = state;
+                OnRoomStateUpdated?.Invoke(state);
+            });
+
+            _hub.On<Guid, DrawingStroke>("StrokeAdded", (drawerId, stroke) =>
+            {
+                if (CurrentRoom is not null)
+                {
+                    var canvas = CurrentRoom.Canvases.FirstOrDefault(c => c.DrawerId == drawerId);
+                    if (canvas is not null && !canvas.Strokes.Any(s => s.StrokeId == stroke.StrokeId))
+                    {
+                        canvas.Strokes.Add(stroke);
+                    }
                 }
-            }
-            OnStrokeAdded?.Invoke(drawerId, stroke);
-        });
+                OnStrokeAdded?.Invoke(drawerId, stroke);
+            });
 
-        _hub.On<Guid, CanvasSnapshot>("CanvasReplaced", (drawerId, snapshot) =>
-        {
-            if (CurrentRoom is not null)
+            _hub.On<Guid, CanvasSnapshot>("CanvasReplaced", (drawerId, snapshot) =>
             {
-                var idx = CurrentRoom.Canvases.FindIndex(c => c.DrawerId == drawerId);
-                if (idx >= 0) CurrentRoom.Canvases[idx] = snapshot;
-            }
-            OnCanvasReplaced?.Invoke(drawerId, snapshot);
-        });
+                if (CurrentRoom is not null)
+                {
+                    var idx = CurrentRoom.Canvases.FindIndex(c => c.DrawerId == drawerId);
+                    if (idx >= 0) CurrentRoom.Canvases[idx] = snapshot;
+                }
+                OnCanvasReplaced?.Invoke(drawerId, snapshot);
+            });
 
-        _hub.On<RoomPhase, int>("TimerTick", (phase, secs) =>
-        {
-            if (CurrentRoom is not null)
+            _hub.On<RoomPhase, int>("TimerTick", (phase, secs) =>
             {
-                CurrentRoom.Phase = phase;
-                CurrentRoom.SecondsRemaining = secs;
-            }
-            OnTimerTick?.Invoke(phase, secs);
-        });
+                if (CurrentRoom is not null)
+                {
+                    CurrentRoom.Phase = phase;
+                    CurrentRoom.SecondsRemaining = secs;
+                }
+                OnTimerTick?.Invoke(phase, secs);
+            });
 
-        await _hub.StartAsync();
-        await RefreshLobbyAsync();
+            await _hub.StartAsync();
+            await RefreshLobbyAsync();
+        }
+        finally
+        {
+            _connectLock.Release();
+        }
     }
 
     public async Task RefreshLobbyAsync()
@@ -195,6 +207,19 @@ public class GameHubService : IAsyncDisposable
     }
 
     public async Task DisconnectAsync()
+    {
+        await _connectLock.WaitAsync();
+        try
+        {
+            await DisconnectInternalAsync();
+        }
+        finally
+        {
+            _connectLock.Release();
+        }
+    }
+
+    private async Task DisconnectInternalAsync()
     {
         if (_hub is not null)
         {
