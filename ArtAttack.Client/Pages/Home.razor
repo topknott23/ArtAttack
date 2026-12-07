@@ -10,19 +10,19 @@
 <section class="hero-grid">
     <div>
         <div class="hero-eyebrow">Live WebGL2 Drawing Arena</div>
-        <h1>Timed drawing competitions, judged live.</h1>
+        <h1>Random themes. Live WebGL battles.</h1>
         <p class="hero-lead">
-            Configure rooms with custom Drawer and Voter capacities. Compete on random categories and prompts,
-            draw on a WebGL2 canvas, and climb per-category leaderboards.
+            Play solo right now in Quick Draw &amp; publish to the Community Gallery, or host a live 2+ player room
+            where everyone draws randomized prompts and votes anonymously.
         </p>
 
         <div class="hero-actions">
-            <button class="btn btn-primary" @onclick="OpenCreateModal">Create room</button>
+            <a href="draw" class="btn btn-primary">Quick Draw (Solo)</a>
+            <button class="btn btn-secondary" @onclick="OpenCreateModal">Create live room</button>
 
             <div class="join-code-box">
                 <input type="text" placeholder="ROOM CODE" maxlength="6" @bind="_joinCode" />
-                <button class="btn btn-primary btn-sm" @onclick="() => QuickJoinByCodeAsync(ParticipantRole.Drawer)">Draw</button>
-                <button class="btn btn-secondary btn-sm" @onclick="() => QuickJoinByCodeAsync(ParticipantRole.Voter)">Vote</button>
+                <button class="btn btn-primary btn-sm" @onclick="QuickJoinByCodeAsync">Join</button>
             </div>
         </div>
     </div>
@@ -31,22 +31,22 @@
         <div class="rule-row">
             <span class="rule-num">01</span>
             <div>
-                <strong>Vote to earn credits</strong>
-                <span>Watch artists sketch live, cast an anonymous vote, and receive +1 CR immediately.</span>
+                <strong>108 randomized themes across 6 categories</strong>
+                <span>Draw a shared theme head-to-head, or give every player their own randomized prompt.</span>
             </div>
         </div>
         <div class="rule-row">
             <span class="rule-num">02</span>
             <div>
-                <strong>Spend credits to draw</strong>
-                <span>Enter a room as a Drawer against 2 or more competitors on a randomly assigned theme.</span>
+                <strong>Everyone draws &amp; judges</strong>
+                <span>No waiting on the sidelines — rooms start with just 2+ players, and solo players can publish to the Gallery anytime.</span>
             </div>
         </div>
         <div class="rule-row">
             <span class="rule-num">03</span>
             <div>
-                <strong>Rank by category</strong>
-                <span>Winning rounds awards points directly to that match's category leaderboard.</span>
+                <strong>Per-category leaderboards</strong>
+                <span>Win live rounds or earn Gallery votes to climb category rankings stored in Supabase. <a href="how-to-play" style="text-decoration:underline;color:var(--ink);">Read guide</a></span>
             </div>
         </div>
     </div>
@@ -59,26 +59,35 @@
 
 <div class="section-head">
     <div>
-        <h2>Active Rooms</h2>
-        <span class="meta-text">Join an open room as a Drawer or Voter</span>
+        <h2>Active Live Rooms</h2>
+        <span class="meta-text">Join any room (2+ players) &middot; Everyone draws each round</span>
     </div>
-    <button class="btn btn-secondary btn-sm" @onclick="RefreshAllAsync">Refresh</button>
+    <div style="display:flex;gap:8px;">
+        <a href="how-to-play" class="btn btn-ghost btn-sm">How to play</a>
+        <button class="btn btn-secondary btn-sm" @onclick="RefreshAllAsync">Refresh</button>
+    </div>
 </div>
 
 @if (!Auth.IsAuthenticated)
 {
     <div class="empty-state">
-        <h3>Sign in to enter the arena</h3>
-        <p>Create an account with 2 starter credits to host rooms, draw on WebGL2, and vote in live rounds.</p>
-        <button class="btn btn-primary" @onclick="() => Layout?.OpenAuthModal()">Sign in or register</button>
+        <h3>Sign in to host or join live rooms</h3>
+        <p>You can try the WebGL2 canvas immediately in <a href="draw" style="text-decoration:underline;color:var(--ink);">Quick Draw</a>, or sign in to create rooms, publish artworks, and compete.</p>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <button class="btn btn-primary" @onclick="() => Layout?.OpenAuthModal()">Sign in or register</button>
+            <a href="draw" class="btn btn-secondary">Try Quick Draw</a>
+        </div>
     </div>
 }
 else if (_rooms.Count == 0)
 {
     <div class="empty-state">
-        <h3>No active rooms</h3>
-        <p>Open a room with your preferred Drawer and Voter limits, then share the 6-character code.</p>
-        <button class="btn btn-primary" @onclick="OpenCreateModal">Create first room</button>
+        <h3>No active live rooms</h3>
+        <p>Create a 2+ player room and share the code, or jump straight into Solo Quick Draw to publish to the Gallery.</p>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+            <button class="btn btn-primary" @onclick="OpenCreateModal">Create live room</button>
+            <a href="draw" class="btn btn-secondary">Solo Quick Draw</a>
+        </div>
     </div>
 }
 else
@@ -100,35 +109,28 @@ else
 
                 <div class="slot-bars">
                     <div class="slot-box">
-                        <div class="slot-box-label">Drawers (-@room.EntryCreditCost CR)</div>
-                        <div class="slot-box-count">@room.CurrentDrawers / @room.MaxDrawers</div>
+                        <div class="slot-box-label">Players</div>
+                        <div class="slot-box-count">@room.CurrentPlayers / @room.MaxPlayers</div>
                     </div>
                     <div class="slot-box">
-                        <div class="slot-box-label">Voters (+1 CR)</div>
-                        <div class="slot-box-count">@room.CurrentVoters / @room.MaxVoters</div>
+                        <div class="slot-box-label">Round</div>
+                        <div class="slot-box-count">@(room.CurrentRound == 0 ? 1 : room.CurrentRound) / @room.TotalRounds</div>
                     </div>
                 </div>
 
                 <div class="meta-text mono">
-                    @(room.DrawSeconds)s round
+                    @(room.ThemeMode == ThemeDistributionMode.IndividualRandomThemes ? "Individual themes" : "Shared theme") &middot; @(room.DrawSeconds)s
                     @if (!string.IsNullOrEmpty(room.CategoryName))
                     {
                         <span> &middot; @room.CategoryName</span>
                     }
                 </div>
 
-                <div class="room-card-actions">
-                    <button class="btn btn-primary btn-sm"
-                            disabled="@(room.Phase != RoomPhase.Waiting || room.CurrentDrawers >= room.MaxDrawers)"
-                            @onclick="() => JoinRoomAsync(room.RoomCode, ParticipantRole.Drawer)">
-                        Join as Drawer
-                    </button>
-                    <button class="btn btn-secondary btn-sm"
-                            disabled="@(room.CurrentVoters >= room.MaxVoters)"
-                            @onclick="() => JoinRoomAsync(room.RoomCode, ParticipantRole.Voter)">
-                        Join as Voter
-                    </button>
-                </div>
+                <button class="btn btn-primary btn-sm btn-full"
+                        disabled="@(room.CurrentPlayers >= room.MaxPlayers)"
+                        @onclick="() => JoinRoomAsync(room.RoomCode)">
+                    @(room.CurrentPlayers >= room.MaxPlayers ? "Room full" : "Join room")
+                </button>
             </div>
         }
     </div>
@@ -136,16 +138,19 @@ else
 
 <div class="section-head">
     <div>
-        <h2>Recent Matches</h2>
+        <h2>Recent Live Rounds</h2>
         <span class="meta-text">Completed competitions recorded in Supabase</span>
     </div>
-    <a href="leaderboards" class="btn btn-secondary btn-sm">Leaderboards &rarr;</a>
+    <div style="display:flex;gap:8px;">
+        <a href="gallery" class="btn btn-secondary btn-sm">Community Gallery</a>
+        <a href="leaderboards" class="btn btn-secondary btn-sm">Leaderboards &rarr;</a>
+    </div>
 </div>
 
 @if (_recentMatches.Count == 0)
 {
     <div class="card">
-        <span class="meta-text">No matches completed yet. Finish a round to publish results here.</span>
+        <span class="meta-text">No live rounds completed yet. Finish a round or check out the <a href="gallery" style="text-decoration:underline;color:var(--ink);">Community Gallery</a>.</span>
     </div>
 }
 else
@@ -161,7 +166,7 @@ else
                 <div style="font-weight:600;margin-bottom:8px;">&ldquo;@m.ThemePrompt&rdquo;</div>
                 <div class="meta-text">
                     Winner: <strong style="color:var(--ink);">@m.WinnerName</strong>
-                    <span class="mono">(@m.WinnerVotes votes &middot; @(m.TotalDrawers)D / @(m.TotalVoters)V)</span>
+                    <span class="mono">(@m.WinnerVotes votes &middot; @m.TotalDrawers players)</span>
                 </div>
             </div>
         }
@@ -174,8 +179,8 @@ else
         <div class="modal-card" @onclick:stopPropagation="true">
             <div class="modal-header">
                 <div>
-                    <span class="tag">Room Configuration</span>
-                    <h2>Create competition room</h2>
+                    <span class="tag">Room Setup</span>
+                    <h2>Create live room</h2>
                 </div>
                 <button class="icon-btn" @onclick="() => _showCreateModal = false" aria-label="Close">×</button>
             </div>
@@ -193,12 +198,17 @@ else
 
                 <div class="form-row-2">
                     <div class="form-group">
-                        <label>Max drawers (2–6)</label>
-                        <input type="number" class="studio-input mono" min="2" max="6" @bind="_createReq.MaxDrawers" />
+                        <label>Max players (2–16)</label>
+                        <input type="number" class="studio-input mono" min="2" max="16" @bind="_createReq.MaxPlayers" />
                     </div>
                     <div class="form-group">
-                        <label>Max voters (1–20)</label>
-                        <input type="number" class="studio-input mono" min="1" max="20" @bind="_createReq.MaxVoters" />
+                        <label>Rounds per match</label>
+                        <select class="studio-select mono" @bind="_createReq.TotalRounds">
+                            <option value="2">2 rounds</option>
+                            <option value="3">3 rounds</option>
+                            <option value="4">4 rounds</option>
+                            <option value="6">6 rounds</option>
+                        </select>
                     </div>
                 </div>
 
@@ -214,38 +224,33 @@ else
                         </select>
                     </div>
                     <div class="form-group">
-                        <label>Drawer credit cost</label>
-                        <select class="studio-select" @bind="_createReq.EntryCreditCost">
-                            <option value="1">1 CR</option>
-                            <option value="2">2 CR</option>
-                            <option value="3">3 CR</option>
+                        <label>Category</label>
+                        <select class="studio-select" @bind="_selectedCategoryStr">
+                            <option value="">Random each round</option>
+                            @foreach (var c in _categories)
+                            {
+                                <option value="@c.Id">@c.Name</option>
+                            }
                         </select>
                     </div>
                 </div>
 
                 <div class="form-group">
-                    <label>Category</label>
-                    <select class="studio-select" @bind="_selectedCategoryStr">
-                        <option value="">Random category each round</option>
-                        @foreach (var c in _categories)
-                        {
-                            <option value="@c.Id">@c.Name (@c.ThemeCount prompts)</option>
-                        }
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label>Starting role</label>
+                    <label>Theme assignment</label>
                     <div class="segmented" style="margin-bottom:0">
-                        <button type="button" class="tab-btn @(_creatorRole == ParticipantRole.Drawer ? "active" : "")"
-                                @onclick="() => _creatorRole = ParticipantRole.Drawer">
-                            Drawer (-@_createReq.EntryCreditCost CR)
+                        <button type="button" class="tab-btn @(_createReq.ThemeMode == ThemeDistributionMode.SharedTheme ? "active" : "")"
+                                @onclick="() => _createReq.ThemeMode = ThemeDistributionMode.SharedTheme">
+                            Shared theme
                         </button>
-                        <button type="button" class="tab-btn @(_creatorRole == ParticipantRole.Voter ? "active" : "")"
-                                @onclick="() => _creatorRole = ParticipantRole.Voter">
-                            Voter (+1 CR)
+                        <button type="button" class="tab-btn @(_createReq.ThemeMode == ThemeDistributionMode.IndividualRandomThemes ? "active" : "")"
+                                @onclick="() => _createReq.ThemeMode = ThemeDistributionMode.IndividualRandomThemes">
+                            Individual themes
                         </button>
                     </div>
+                </div>
+
+                <div class="note-box">
+                    Everyone in the room draws at the same time (min 2 players), then votes anonymously on other players' submissions.
                 </div>
 
                 <button type="submit" class="btn btn-primary btn-full" disabled="@_creating">
@@ -263,7 +268,6 @@ else
     private List<CategoryDto> _categories = new();
     private List<RecentMatchDto> _recentMatches = new();
     private CreateRoomRequest _createReq = new();
-    private ParticipantRole _creatorRole = ParticipantRole.Drawer;
     private string _selectedCategoryStr = string.Empty;
     private string _joinCode = string.Empty;
     private bool _showCreateModal;
@@ -325,15 +329,12 @@ else
         _createReq = new CreateRoomRequest
         {
             Name = $"{Auth.CurrentUser?.Username}'s Room",
-            MaxDrawers = 2,
-            MaxVoters = 4,
+            MaxPlayers = 8,
+            TotalRounds = 3,
             DrawSeconds = 90,
             VoteSeconds = 30,
-            EntryCreditCost = 1
+            ThemeMode = ThemeDistributionMode.IndividualRandomThemes
         };
-        _creatorRole = (Auth.CurrentUser?.Credits ?? 0) >= 1
-            ? ParticipantRole.Drawer
-            : ParticipantRole.Voter;
         _selectedCategoryStr = string.Empty;
         _showCreateModal = true;
     }
@@ -345,7 +346,7 @@ else
         try
         {
             _createReq.FixedCategoryId = int.TryParse(_selectedCategoryStr, out var cid) ? cid : null;
-            var res = await Hub.CreateRoomAsync(_createReq, _creatorRole);
+            var res = await Hub.CreateRoomAsync(_createReq);
             if (!res.Success || res.Room is null)
             {
                 _modalError = res.Error ?? "Could not create room.";
@@ -361,17 +362,17 @@ else
         }
     }
 
-    private async Task QuickJoinByCodeAsync(ParticipantRole role)
+    private async Task QuickJoinByCodeAsync()
     {
         if (string.IsNullOrWhiteSpace(_joinCode))
         {
             _error = "Enter a 6-character room code first.";
             return;
         }
-        await JoinRoomAsync(_joinCode.Trim().ToUpperInvariant(), role);
+        await JoinRoomAsync(_joinCode.Trim().ToUpperInvariant());
     }
 
-    private async Task JoinRoomAsync(string code, ParticipantRole role)
+    private async Task JoinRoomAsync(string code)
     {
         _error = null;
         if (!Auth.IsAuthenticated)
@@ -380,7 +381,7 @@ else
             return;
         }
 
-        var res = await Hub.JoinRoomAsync(code, role);
+        var res = await Hub.JoinRoomAsync(code);
         if (!res.Success || res.Room is null)
         {
             _error = res.Error ?? "Unable to join room.";
@@ -407,7 +408,7 @@ else
 
     private static string GetPhaseLabel(RoomPhase p) => p switch
     {
-        RoomPhase.Waiting => "Open",
+        RoomPhase.Waiting => "Lobby",
         RoomPhase.Drawing => "Drawing",
         RoomPhase.Voting => "Voting",
         RoomPhase.Results => "Results",

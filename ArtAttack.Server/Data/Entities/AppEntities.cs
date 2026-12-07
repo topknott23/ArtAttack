@@ -19,7 +19,7 @@ public class AppUser
     public string PasswordHash { get; set; } = string.Empty;
 
     [Column("credits")]
-    public int Credits { get; set; } = 2;
+    public int Credits { get; set; } = 0;
 
     [Column("total_wins")]
     public int TotalWins { get; set; }
@@ -34,6 +34,7 @@ public class AppUser
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 
     public List<CategoryLeaderboardEntry> LeaderboardEntries { get; set; } = new();
+    public List<GalleryArtwork> Artworks { get; set; } = new();
 }
 
 [Table("art_categories")]
@@ -53,11 +54,11 @@ public class Category
 
     [MaxLength(16)]
     [Column("icon")]
-    public string Icon { get; set; } = "🎨";
+    public string Icon { get; set; } = "";
 
     [MaxLength(16)]
     [Column("accent_color")]
-    public string AccentColor { get; set; } = "#8B5CF6";
+    public string AccentColor { get; set; } = "#0A0A0A";
 
     public List<ThemePrompt> Themes { get; set; } = new();
     public List<CategoryLeaderboardEntry> LeaderboardEntries { get; set; } = new();
@@ -178,4 +179,64 @@ public class CategoryLeaderboardEntry
 
     public Category Category { get; set; } = null!;
     public AppUser User { get; set; } = null!;
+}
+
+[Table("art_gallery_artworks")]
+public class GalleryArtwork
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("author_id")]
+    public Guid AuthorId { get; set; }
+
+    [Column("category_id")]
+    public int CategoryId { get; set; }
+
+    [Required, MaxLength(160)]
+    [Column("theme_prompt")]
+    public string ThemePrompt { get; set; } = string.Empty;
+
+    [Required, MaxLength(80)]
+    [Column("title")]
+    public string Title { get; set; } = string.Empty;
+
+    [MaxLength(240)]
+    [Column("caption")]
+    public string Caption { get; set; } = string.Empty;
+
+    [MaxLength(16)]
+    [Column("background_hex")]
+    public string BackgroundHex { get; set; } = "#FFFFFF";
+
+    [Column("strokes_json")]
+    public string StrokesJson { get; set; } = "[]";
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public AppUser Author { get; set; } = null!;
+    public Category Category { get; set; } = null!;
+    public List<GalleryVote> Votes { get; set; } = new();
+}
+
+[Table("art_gallery_votes")]
+public class GalleryVote
+{
+    [Key]
+    [Column("id")]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Column("artwork_id")]
+    public Guid ArtworkId { get; set; }
+
+    [Column("voter_id")]
+    public Guid VoterId { get; set; }
+
+    [Column("created_at_utc")]
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public GalleryArtwork Artwork { get; set; } = null!;
+    public AppUser Voter { get; set; } = null!;
 }

@@ -1,0 +1,116 @@
+@page "/how-to-play"
+
+<PageTitle>How to Play — ArtAttack</PageTitle>
+
+<div class="section-head" style="margin-bottom:24px;">
+    <div>
+        <div class="hero-eyebrow" style="margin-bottom:6px;">Guide</div>
+        <h1 style="font-size:1.85rem;">How ArtAttack Works</h1>
+        <span class="meta-text">Two ways to play: Solo Quick Draw &amp; Community Gallery, or Live 2+ Player Multiplayer Rooms</span>
+    </div>
+    <div style="display:flex;gap:8px;">
+        <a href="draw" class="btn btn-primary btn-sm">Try Quick Draw</a>
+        <a href="/" class="btn btn-secondary btn-sm">Go to Arena</a>
+    </div>
+</div>
+
+<div class="lobby-columns" style="margin-bottom:24px;">
+    <div class="card">
+        <span class="tag tag-solid">Mode 01</span>
+        <h2 style="font-size:1.2rem;margin:10px 0 6px;">Solo Quick Draw &amp; Community Gallery</h2>
+        <p class="meta-text" style="margin:0 0 14px;">Play immediately with 1 person — no waiting for other players.</p>
+
+        <div class="rules-list">
+            <div class="rule-row">
+                <span class="rule-num">01</span>
+                <div>
+                    <strong>Roll a random theme</strong>
+                    <span>Open <a href="draw" style="text-decoration:underline;">Quick Draw</a> to receive a randomized prompt from 108 themes across 6 categories. Re-roll anytime or filter by category.</span>
+                </div>
+            </div>
+            <div class="rule-row">
+                <span class="rule-num">02</span>
+                <div>
+                    <strong>Sketch on WebGL2</strong>
+                    <span>Use 16 ink swatches, custom colors, 4 stroke widths, paper tones, eraser, undo, and clear — rendered via hardware-accelerated WebGL2 shaders.</span>
+                </div>
+            </div>
+            <div class="rule-row">
+                <span class="rule-num">03</span>
+                <div>
+                    <strong>Publish, Edit, Delete &amp; Vote</strong>
+                    <span>Publish your artwork to the <a href="gallery" style="text-decoration:underline;">Gallery</a> (+5 pts). Edit or delete your own pieces anytime, and vote on other artists' work (+10 pts to their category leaderboard).</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <span class="tag">Mode 02</span>
+        <h2 style="font-size:1.2rem;margin:10px 0 6px;">Live Multiplayer Rooms (2+ Players)</h2>
+        <p class="meta-text" style="margin:0 0 14px;">Real-time head-to-head competitions over SignalR WebSockets.</p>
+
+        <div class="rules-list">
+            <div class="rule-row">
+                <span class="rule-num">01</span>
+                <div>
+                    <strong>Create or join with a 6-letter code</strong>
+                    <span>Set the room capacity, rounds per match, draw timer, and choose <strong>Shared Theme</strong> (same prompt for everyone) or <strong>Individual Random Themes</strong>.</span>
+                </div>
+            </div>
+            <div class="rule-row">
+                <span class="rule-num">02</span>
+                <div>
+                    <strong>Everyone draws simultaneously</strong>
+                    <span>When the host starts a round, every player receives a WebGL2 canvas and draws before the synced countdown reaches zero.</span>
+                </div>
+            </div>
+            <div class="rule-row">
+                <span class="rule-num">03</span>
+                <div>
+                    <strong>Anonymous voting &amp; category points</strong>
+                    <span>All artworks are shuffled anonymously. Players vote for another artist's entry. Winners earn <strong>+25 pts</strong> in that match's category leaderboard.</span>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card" style="margin-bottom:24px;">
+    <span class="tag tag-solid">Evaluator Tip</span>
+    <h3 style="font-size:1.05rem;margin:10px 0 6px;">Testing Live Multiplayer by Yourself (2 Browser Tabs)</h3>
+    <p class="meta-text" style="margin:0 0 12px;">
+        Want to experience real-time multiplayer rooms solo without needing a second person?
+    </p>
+    <div class="rules-list">
+        <div class="rule-row">
+            <span class="rule-num">A</span>
+            <div>
+                <strong>Window 1 (Normal browser)</strong>
+                <span>Register an account, click <strong>Create room</strong> on the Arena page, and copy the 6-character room code.</span>
+            </div>
+        </div>
+        <div class="rule-row">
+            <span class="rule-num">B</span>
+            <div>
+                <strong>Window 2 (Incognito / Private window)</strong>
+                <span>Open the same URL, register a second username, paste the room code, and click <strong>Join</strong>.</span>
+            </div>
+        </div>
+        <div class="rule-row">
+            <span class="rule-num">C</span>
+            <div>
+                <strong>Start, Draw &amp; Vote</strong>
+                <span>Click <strong>Start Round 1</strong> in Window 1, draw in both windows, click <strong>End drawing early</strong>, and vote in each window to watch Supabase leaderboards update live.</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <h3 style="font-size:1rem;margin-bottom:10px;">Architecture &amp; Tech Stack</h3>
+    <div class="meta-text" style="line-height:1.7;">
+        Built with <strong>Blazor WebAssembly (.NET 10 / C#)</strong>, an <strong>ASP.NET Core + SignalR</strong> backend for real-time rooms and timers,
+        a custom <strong>C#-driven WebGL2</strong> stroke triangulation engine, and <strong>Supabase PostgreSQL</strong> (EF Core + Row Level Security) for persistent users, 108 seeded themes, gallery CRUD, and per-category leaderboards.
+    </div>
+</div>

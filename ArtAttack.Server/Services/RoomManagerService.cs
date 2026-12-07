@@ -20,7 +20,6 @@ public class RoomManagerService
     private const int WinnerPoints = 25;
     private const int RunnerUpPoints = 10;
     private const int ParticipationPoints = 5;
-    private const int VoterCreditReward = 1;
 
     public RoomManagerService(
         IServiceScopeFactory scopeFactory,
@@ -43,7 +42,7 @@ public class RoomManagerService
             }
         }
         return list.OrderByDescending(r => r.Phase == RoomPhase.Waiting)
-                   .ThenByDescending(r => r.CurrentDrawers + r.CurrentVoters)
+                   .ThenByDescending(r => r.CurrentPlayers)
                    .ToList();
     }
 
@@ -51,15 +50,13 @@ public class RoomManagerService
         Guid userId,
         string username,
         string connectionId,
-        CreateRoomRequest req,
-        ParticipantRole creatorRole)
+        CreateRoomRequest req)
     {
-        var maxDrawers = Math.Clamp(req.MaxDrawers, 2, 6);
-        var maxVoters = Math.Clamp(req.MaxVoters, 1, 20);
+        var maxPlayers = Math.Clamp(req.MaxPlayers, 2, 16);
+        var totalRounds = Math.Clamp(req.TotalRounds, 1, 12);
         var drawSeconds = Math.Clamp(req.DrawSeconds, 30, 300);
         var voteSeconds = Math.Clamp(req.VoteSeconds, 15, 120);
-        var creditCost = Math.Clamp(req.EntryCreditCost, 1, 5);
-        var roomName = string.IsNullOrWhiteSpace(req.Name) ? $"{username}'s Arena" : req.Name.Trim();
+        var roomName = string.IsNullOrWhiteSpace(req.Name) ? $"{username}'s Room" : req.Name.Trim();
         if (roomName.Length > 48) roomName = roomName[..48];
 
         using var scope = _scopeFactory.CreateScope();
@@ -67,13 +64,6 @@ public class RoomManagerService
         var user = await db.Users.FindAsync(userId);
         if (user is null) return RoomActionResult.Fail("User account not found.");
 
-        if (creatorRole == ParticipantRole.Drawer && user.Credits < creditCost)
-        {
-            return RoomActionResult.Fail(
-                $"You need at least {creditCost} credit(s) to join as a Drawer (you have {user.Credits}). Join or host as a Voter to earn credits!");
-        }
-
-        // Remove from any previous room
         await LeaveCurrentRoomAsync(connectionId);
 
         var code = GenerateRoomCode();
@@ -82,11 +72,11 @@ public class RoomManagerService
             RoomCode = code,
             Name = roomName,
             HostUserId = userId,
-            MaxDrawers = maxDrawers,
-            MaxVoters = maxVoters,
+            MaxPlayers = maxPlayers,
+            TotalRounds = totalRounds,
             DrawSeconds = drawSeconds,
             VoteSeconds = voteSeconds,
-            EntryCreditCost = creditCost,
+            ThemeMode = req.ThemeMode,
             FixedCategoryId = req.FixedCategoryId,
             Phase = RoomPhase.Waiting
         };
@@ -96,8 +86,7 @@ public class RoomManagerService
             UserId = userId,
             Username = user.Username,
             ConnectionId = connectionId,
-            Role = creatorRole,
-            Credits = user.Credits
+            JoinOrder = room.NextJoinOrder++
         });
 
         _rooms[code] = room;
@@ -108,15 +97,14 @@ public class RoomManagerService
 
         RoomStateDto state;
         lock (room.SyncLock) state = room.ToStateDto();
-        return RoomActionResult.Ok(state, user.Credits);
+        return RoomActionResult.Ok(state);
     }
 
     public async Task<RoomActionResult> JoinRoomAsync(
         Guid userId,
         string username,
         string connectionId,
-        string roomCode,
-        ParticipantRole requestedRole)
+        string roomCode)
     {
         if (string.IsNullOrWhiteSpace(roomCode))
             return RoomActionResult.Fail("Room code is required.");
@@ -130,7 +118,6 @@ public class RoomManagerService
         var user = await db.Users.FindAsync(userId);
         if (user is null) return RoomActionResult.Fail("User account not found.");
 
-        // Check if already in another room
         if (_connections.TryGetValue(connectionId, out var prev) &&
             !prev.RoomCode.Equals(roomCode, StringComparison.OrdinalIgnoreCase))
         {
@@ -144,38 +131,19 @@ public class RoomManagerService
             if (existing is not null)
             {
                 existing.ConnectionId = connectionId;
-                existing.Credits = user.Credits;
                 state = room.ToStateDto();
             }
             else
             {
-                if (requestedRole == ParticipantRole.Drawer)
-                {
-                    if (room.Phase != RoomPhase.Waiting)
-                        return RoomActionResult.Fail("A round is already in progress. Join as a Voter to watch and vote!");
-
-                    var currentDrawers = room.Participants.Count(p => p.Role == ParticipantRole.Drawer);
-                    if (currentDrawers >= room.MaxDrawers)
-                        return RoomActionResult.Fail("All Drawer slots are full. Join as a Voter instead!");
-
-                    if (user.Credits < room.EntryCreditCost)
-                        return RoomActionResult.Fail(
-                            $"Not enough credits! Drawing costs {room.EntryCreditCost} credit(s), and you have {user.Credits}. Join as a Voter to earn +1 credit!");
-                }
-                else
-                {
-                    var currentVoters = room.Participants.Count(p => p.Role == ParticipantRole.Voter);
-                    if (currentVoters >= room.MaxVoters)
-                        return RoomActionResult.Fail("All Voter slots in this room are full.");
-                }
+                if (room.Participants.Count >= room.MaxPlayers)
+                    return RoomActionResult.Fail("This room is full.");
 
                 room.Participants.Add(new RoomParticipant
                 {
                     UserId = userId,
                     Username = user.Username,
                     ConnectionId = connectionId,
-                    Role = requestedRole,
-                    Credits = user.Credits
+                    JoinOrder = room.NextJoinOrder++
                 });
 
                 state = room.ToStateDto();
@@ -187,101 +155,45 @@ public class RoomManagerService
         await BroadcastRoomStateAsync(room);
         await BroadcastLobbyUpdatedAsync();
 
-        return RoomActionResult.Ok(state, user.Credits);
+        return RoomActionResult.Ok(state);
     }
 
-    public async Task<RoomActionResult> SwitchRoleAsync(Guid userId, string roomCode, ParticipantRole newRole)
+    public async Task<RoomActionResult> StartNextRoundAsync(Guid requesterId, string roomCode)
     {
         if (!_rooms.TryGetValue(roomCode.Trim().ToUpperInvariant(), out var room))
             return RoomActionResult.Fail("Room not found.");
 
-        using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<ArtAttackDbContext>();
-        var user = await db.Users.FindAsync(userId);
-        if (user is null) return RoomActionResult.Fail("User not found.");
-
-        RoomStateDto state;
-        lock (room.SyncLock)
-        {
-            if (room.Phase != RoomPhase.Waiting)
-                return RoomActionResult.Fail("You can only switch roles between rounds.");
-
-            var participant = room.Participants.FirstOrDefault(p => p.UserId == userId);
-            if (participant is null)
-                return RoomActionResult.Fail("You are not in this room.");
-
-            participant.Credits = user.Credits;
-            if (participant.Role == newRole)
-                return RoomActionResult.Ok(room.ToStateDto(), user.Credits);
-
-            if (newRole == ParticipantRole.Drawer)
-            {
-                if (room.Participants.Count(p => p.Role == ParticipantRole.Drawer) >= room.MaxDrawers)
-                    return RoomActionResult.Fail("Drawer slots are full.");
-
-                if (user.Credits < room.EntryCreditCost)
-                    return RoomActionResult.Fail(
-                        $"You need {room.EntryCreditCost} credit(s) to become a Drawer (you have {user.Credits}). Vote in a round to earn credits!");
-            }
-            else
-            {
-                if (room.Participants.Count(p => p.Role == ParticipantRole.Voter) >= room.MaxVoters)
-                    return RoomActionResult.Fail("Voter slots are full.");
-            }
-
-            participant.Role = newRole;
-            state = room.ToStateDto();
-        }
-
-        await BroadcastRoomStateAsync(room);
-        await BroadcastLobbyUpdatedAsync();
-        return RoomActionResult.Ok(state, user.Credits);
-    }
-
-    public async Task<RoomActionResult> StartRoundAsync(Guid requesterId, string roomCode)
-    {
-        if (!_rooms.TryGetValue(roomCode.Trim().ToUpperInvariant(), out var room))
-            return RoomActionResult.Fail("Room not found.");
-
-        List<Guid> drawerIds;
-        int entryCost;
+        List<Guid> allPlayerIds;
         int? fixedCategoryId;
+        ThemeDistributionMode themeMode;
 
         lock (room.SyncLock)
         {
             if (room.HostUserId != requesterId)
-                return RoomActionResult.Fail("Only the room host can start the round.");
+                return RoomActionResult.Fail("Only the room host can start rounds.");
 
-            if (room.Phase != RoomPhase.Waiting)
-                return RoomActionResult.Fail("A round is already running.");
+            if (room.Phase == RoomPhase.Drawing || room.Phase == RoomPhase.Voting)
+                return RoomActionResult.Fail("A round is currently in progress.");
 
-            var drawers = room.Participants.Where(p => p.Role == ParticipantRole.Drawer).ToList();
-            var voters = room.Participants.Where(p => p.Role == ParticipantRole.Voter).ToList();
+            if (room.Participants.Count < 2)
+                return RoomActionResult.Fail("Need at least 2 players to start a live room (tip: open a second tab to test solo, or try Quick Draw!).");
 
-            if (drawers.Count < 2)
-                return RoomActionResult.Fail("At least 2 Drawers are required to start a competition!");
+            // If previous match finished, start a fresh match cleanly
+            if (room.RoundNumber >= room.TotalRounds)
+            {
+                room.RoundNumber = 0;
+                foreach (var p in room.Participants)
+                    p.MatchPoints = 0;
+            }
 
-            if (voters.Count < 1)
-                return RoomActionResult.Fail("At least 1 Voter is required to judge the drawings!");
-
-            drawerIds = drawers.Select(d => d.UserId).ToList();
-            entryCost = room.EntryCreditCost;
+            allPlayerIds = room.Participants.Select(p => p.UserId).ToList();
             fixedCategoryId = room.FixedCategoryId;
+            themeMode = room.ThemeMode;
         }
 
-        // Validate & deduct credits + select random category/theme from Supabase
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ArtAttackDbContext>();
 
-        var dbDrawers = await db.Users.Where(u => drawerIds.Contains(u.Id)).ToListAsync();
-        var brokeDrawer = dbDrawers.FirstOrDefault(u => u.Credits < entryCost);
-        if (brokeDrawer is not null)
-        {
-            return RoomActionResult.Fail(
-                $"{brokeDrawer.Username} doesn't have enough credits ({brokeDrawer.Credits}/{entryCost}) to draw. They should switch to Voter first.");
-        }
-
-        // Pick category and theme prompt
         var categoriesQuery = db.Categories.Include(c => c.Themes).AsQueryable();
         if (fixedCategoryId.HasValue)
             categoriesQuery = categoriesQuery.Where(c => c.Id == fixedCategoryId.Value);
@@ -291,22 +203,21 @@ public class RoomManagerService
             categories = await db.Categories.Include(c => c.Themes).ToListAsync();
 
         var selectedCategory = categories[Random.Shared.Next(categories.Count)];
-        var selectedTheme = selectedCategory.Themes.Count > 0
-            ? selectedCategory.Themes[Random.Shared.Next(selectedCategory.Themes.Count)].Prompt
-            : "Draw something unforgettable!";
+        var shuffledPrompts = selectedCategory.Themes
+            .Select(t => t.Prompt)
+            .OrderBy(_ => Random.Shared.Next())
+            .ToList();
+        if (shuffledPrompts.Count == 0)
+            shuffledPrompts.Add("Draw something unforgettable.");
 
-        // Deduct credits atomically
-        foreach (var u in dbDrawers)
-        {
-            u.Credits -= entryCost;
+        var sharedPrompt = shuffledPrompts[0];
+
+        var dbPlayers = await db.Users.Where(u => allPlayerIds.Contains(u.Id)).ToListAsync();
+        foreach (var u in dbPlayers)
             u.TotalMatchesDrawn += 1;
-        }
         await db.SaveChangesAsync();
 
-        var creditLookup = dbDrawers.ToDictionary(u => u.Id, u => u.Credits);
-
         RoomStateDto state;
-        List<(string ConnectionId, int Credits)> creditNotifications;
         lock (room.SyncLock)
         {
             room.RoundNumber++;
@@ -314,52 +225,37 @@ public class RoomManagerService
             room.PhaseEndsAtUtc = DateTime.UtcNow.AddSeconds(room.DrawSeconds);
             room.CategoryId = selectedCategory.Id;
             room.CategoryName = selectedCategory.Name;
-            room.CategoryIcon = selectedCategory.Icon;
-            room.CategoryAccentColor = selectedCategory.AccentColor;
-            room.ThemePrompt = selectedTheme;
+            room.ThemePrompt = themeMode == ThemeDistributionMode.SharedTheme
+                ? sharedPrompt
+                : $"Individual randomized themes ({selectedCategory.Name})";
             room.LastResult = null;
             room.Votes.Clear();
             room.Canvases.Clear();
 
+            int promptIdx = 0;
             foreach (var p in room.Participants)
             {
                 p.HasVoted = false;
-                if (creditLookup.TryGetValue(p.UserId, out var updated))
-                    p.Credits = updated;
+                p.AssignedPrompt = themeMode == ThemeDistributionMode.SharedTheme
+                    ? sharedPrompt
+                    : shuffledPrompts[promptIdx++ % shuffledPrompts.Count];
 
-                if (p.Role == ParticipantRole.Drawer)
+                room.Canvases[p.UserId] = new CanvasSnapshot
                 {
-                    room.Canvases[p.UserId] = new CanvasSnapshot
-                    {
-                        DrawerId = p.UserId,
-                        DisplayName = p.Username,
-                        BackgroundHex = "#FFFFFF",
-                        Strokes = new List<DrawingStroke>()
-                    };
-                }
+                    DrawerId = p.UserId,
+                    DisplayName = p.Username,
+                    BackgroundHex = "#FFFFFF",
+                    Strokes = new List<DrawingStroke>()
+                };
             }
 
-            // Prepare deterministic anonymous order for voting
             room.VotingOrder = room.Canvases.Keys.OrderBy(_ => Random.Shared.Next()).ToList();
-            creditNotifications = room.Participants
-                .Where(x => creditLookup.ContainsKey(x.UserId))
-                .Select(x => (x.ConnectionId, creditLookup[x.UserId]))
-                .ToList();
             state = room.ToStateDto();
-        }
-
-        // Push individual credit updates to drawers
-        foreach (var (connId, newBalance) in creditNotifications)
-        {
-            await _hubContext.Clients.Client(connId)
-                .SendAsync("CreditsUpdated", newBalance);
         }
 
         await BroadcastRoomStateAsync(room);
         await BroadcastLobbyUpdatedAsync();
-
-        var requesterCredits = creditLookup.TryGetValue(requesterId, out var rc) ? rc : (int?)null;
-        return RoomActionResult.Ok(state, requesterCredits);
+        return RoomActionResult.Ok(state);
     }
 
     public async Task<RoomActionResult> EndDrawingEarlyAsync(Guid requesterId, string roomCode)
@@ -385,7 +281,7 @@ public class RoomManagerService
         return RoomActionResult.Ok(state);
     }
 
-    public async Task<RoomActionResult> NextRoundAsync(Guid requesterId, string roomCode)
+    public async Task<RoomActionResult> ReturnToLobbyAsync(Guid requesterId, string roomCode)
     {
         if (!_rooms.TryGetValue(roomCode.Trim().ToUpperInvariant(), out var room))
             return RoomActionResult.Fail("Room not found.");
@@ -394,18 +290,24 @@ public class RoomManagerService
         lock (room.SyncLock)
         {
             if (room.HostUserId != requesterId)
-                return RoomActionResult.Fail("Only the host can start the next lobby.");
+                return RoomActionResult.Fail("Only the host can return to the lobby.");
 
             room.Phase = RoomPhase.Waiting;
             room.PhaseEndsAtUtc = null;
             room.CategoryId = null;
             room.CategoryName = null;
-            room.CategoryIcon = null;
             room.ThemePrompt = null;
             room.Votes.Clear();
             room.Canvases.Clear();
+            room.LastResult = null;
+            room.RoundNumber = 0;
+
             foreach (var p in room.Participants)
+            {
                 p.HasVoted = false;
+                p.MatchPoints = 0;
+                p.AssignedPrompt = null;
+            }
 
             state = room.ToStateDto();
         }
@@ -511,7 +413,6 @@ public class RoomManagerService
             return RoomActionResult.Fail("Room not found.");
 
         bool allVoted = false;
-        string? voterConnectionId = null;
 
         lock (room.SyncLock)
         {
@@ -519,62 +420,43 @@ public class RoomManagerService
                 return RoomActionResult.Fail("Voting is not currently open.");
 
             var voter = room.Participants.FirstOrDefault(p => p.UserId == voterUserId);
-            if (voter is null || voter.Role != ParticipantRole.Voter)
-                return RoomActionResult.Fail("Only Voters can cast a vote in this round.");
+            if (voter is null)
+                return RoomActionResult.Fail("You are not in this room.");
 
             if (voter.HasVoted)
-                return RoomActionResult.Fail("You already cast your vote for this round!");
+                return RoomActionResult.Fail("You already voted in this round.");
+
+            if (targetDrawerId == voterUserId)
+                return RoomActionResult.Fail("You cannot vote for your own drawing.");
 
             if (!room.Canvases.ContainsKey(targetDrawerId))
-                return RoomActionResult.Fail("Selected drawing was not found.");
+                return RoomActionResult.Fail("Selected artwork was not found.");
 
             room.Votes[voterUserId] = targetDrawerId;
             voter.HasVoted = true;
-            voterConnectionId = voter.ConnectionId;
 
-            var voters = room.Participants.Where(p => p.Role == ParticipantRole.Voter).ToList();
-            allVoted = voters.Count > 0 && voters.All(v => v.HasVoted);
+            allVoted = room.Participants.Count > 0 && room.Participants.All(p => p.HasVoted);
         }
 
-        // Award +1 Credit to the voter in Supabase immediately!
-        int newCredits = 0;
         using (var scope = _scopeFactory.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ArtAttackDbContext>();
             var user = await db.Users.FindAsync(voterUserId);
             if (user is not null)
             {
-                user.Credits += VoterCreditReward;
                 user.TotalVotesCast += 1;
                 await db.SaveChangesAsync();
-                newCredits = user.Credits;
             }
         }
 
-        lock (room.SyncLock)
-        {
-            var voter = room.Participants.FirstOrDefault(p => p.UserId == voterUserId);
-            if (voter is not null) voter.Credits = newCredits;
-        }
-
-        if (voterConnectionId is not null)
-        {
-            await _hubContext.Clients.Client(voterConnectionId)
-                .SendAsync("CreditsUpdated", newCredits);
-        }
-
         if (allVoted)
-        {
             await FinalizeRoundAsync(room);
-        }
         else
-        {
             await BroadcastRoomStateAsync(room);
-        }
 
         RoomStateDto state;
         lock (room.SyncLock) state = room.ToStateDto();
-        return RoomActionResult.Ok(state, newCredits);
+        return RoomActionResult.Ok(state);
     }
 
     public async Task LeaveCurrentRoomAsync(string connectionId)
@@ -599,13 +481,9 @@ public class RoomManagerService
         await _hubContext.Groups.RemoveFromGroupAsync(connectionId, GroupName(info.RoomCode));
 
         if (removeRoom)
-        {
             _rooms.TryRemove(info.RoomCode, out _);
-        }
         else
-        {
             await BroadcastRoomStateAsync(room);
-        }
 
         await BroadcastLobbyUpdatedAsync();
     }
@@ -613,7 +491,8 @@ public class RoomManagerService
     public async Task TickAllRoomsAsync()
     {
         var now = DateTime.UtcNow;
-        var roomsToBroadcast = new List<GameRoom>();
+        var roomsToBroadcastFull = new List<GameRoom>();
+        var roomsToTickOnly = new List<GameRoom>();
         var roomsToFinalize = new List<GameRoom>();
         bool lobbyChanged = false;
 
@@ -626,12 +505,12 @@ public class RoomManagerService
                     if (now >= room.PhaseEndsAtUtc.Value)
                     {
                         TransitionToVotingLocked(room);
-                        roomsToBroadcast.Add(room);
+                        roomsToBroadcastFull.Add(room);
                         lobbyChanged = true;
                     }
                     else
                     {
-                        roomsToBroadcast.Add(room);
+                        roomsToTickOnly.Add(room);
                     }
                 }
                 else if (room.Phase == RoomPhase.Voting && room.PhaseEndsAtUtc.HasValue)
@@ -643,13 +522,16 @@ public class RoomManagerService
                     }
                     else
                     {
-                        roomsToBroadcast.Add(room);
+                        roomsToTickOnly.Add(room);
                     }
                 }
             }
         }
 
-        foreach (var room in roomsToBroadcast)
+        foreach (var room in roomsToBroadcastFull)
+            await BroadcastRoomStateAsync(room);
+
+        foreach (var room in roomsToTickOnly)
         {
             int secs;
             RoomPhase phase;
@@ -658,27 +540,15 @@ public class RoomManagerService
                 secs = room.GetSecondsRemaining();
                 phase = room.Phase;
             }
-
-            if (lobbyChanged)
-            {
-                await BroadcastRoomStateAsync(room);
-            }
-            else
-            {
-                await _hubContext.Clients.Group(GroupName(room.RoomCode))
-                    .SendAsync("TimerTick", phase, secs);
-            }
+            await _hubContext.Clients.Group(GroupName(room.RoomCode))
+                .SendAsync("TimerTick", phase, secs);
         }
 
         foreach (var room in roomsToFinalize)
-        {
             await FinalizeRoundAsync(room);
-        }
 
         if (lobbyChanged)
-        {
             await BroadcastLobbyUpdatedAsync();
-        }
     }
 
     private void TransitionToVotingLocked(GameRoom room)
@@ -694,12 +564,13 @@ public class RoomManagerService
     {
         int categoryId;
         string categoryName;
-        string categoryIcon;
         string themePrompt;
         string roomCode;
         string roomName;
         int totalVoters;
+        bool isFinalRound;
         Dictionary<Guid, CanvasSnapshot> canvases;
+        Dictionary<Guid, string> promptsByUser;
         Dictionary<Guid, int> voteCounts;
 
         lock (room.SyncLock)
@@ -711,13 +582,14 @@ public class RoomManagerService
 
             categoryId = room.CategoryId ?? 1;
             categoryName = room.CategoryName ?? "General";
-            categoryIcon = room.CategoryIcon ?? "🎨";
             themePrompt = room.ThemePrompt ?? "";
             roomCode = room.RoomCode;
             roomName = room.Name;
             totalVoters = room.Votes.Count;
+            isFinalRound = room.RoundNumber >= room.TotalRounds;
 
             canvases = room.Canvases.ToDictionary(kv => kv.Key, kv => CloneCanvas(kv.Value));
+            promptsByUser = room.Participants.ToDictionary(p => p.UserId, p => p.AssignedPrompt ?? themePrompt);
             voteCounts = room.Canvases.Keys.ToDictionary(id => id, _ => 0);
             foreach (var votedDrawerId in room.Votes.Values)
             {
@@ -746,12 +618,35 @@ public class RoomManagerService
             {
                 DrawerId = canvas.DrawerId,
                 DrawerName = canvas.DisplayName,
+                PromptDrawn = promptsByUser.GetValueOrDefault(canvas.DrawerId, themePrompt),
                 Votes = votes,
                 Rank = rank,
                 IsWinner = isWinner,
                 PointsEarned = points,
                 Canvas = canvas
             });
+        }
+
+        List<MatchStandingDto> standings;
+        lock (room.SyncLock)
+        {
+            foreach (var r in rankings)
+            {
+                var p = room.Participants.FirstOrDefault(x => x.UserId == r.DrawerId);
+                if (p is not null) p.MatchPoints += r.PointsEarned;
+            }
+
+            standings = room.Participants
+                .OrderByDescending(p => p.MatchPoints)
+                .ThenBy(p => p.JoinOrder)
+                .Select((p, idx) => new MatchStandingDto
+                {
+                    Rank = idx + 1,
+                    UserId = p.UserId,
+                    Username = p.Username,
+                    MatchPoints = p.MatchPoints
+                })
+                .ToList();
         }
 
         var matchId = Guid.NewGuid();
@@ -767,7 +662,7 @@ public class RoomManagerService
                 RoomCode = roomCode,
                 RoomName = roomName,
                 CategoryId = categoryId,
-                ThemePrompt = themePrompt,
+                ThemePrompt = primaryWinner?.PromptDrawn ?? themePrompt,
                 WinnerUserId = primaryWinner?.DrawerId,
                 WinnerVotes = primaryWinner?.Votes ?? 0,
                 TotalDrawers = rankings.Count,
@@ -824,7 +719,7 @@ public class RoomManagerService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to persist match results to Supabase for room {RoomCode}", roomCode);
+            _logger.LogError(ex, "Failed to persist round results to Supabase for room {RoomCode}", roomCode);
         }
 
         var resultDto = new RoundResultDto
@@ -832,11 +727,11 @@ public class RoomManagerService
             MatchId = matchId,
             CategoryId = categoryId,
             CategoryName = categoryName,
-            CategoryIcon = categoryIcon,
             ThemePrompt = themePrompt,
             Rankings = rankings,
+            MatchStandings = standings,
             WinnerPointsAwarded = WinnerPoints,
-            VoterCreditsAwarded = VoterCreditReward
+            IsFinalRound = isFinalRound
         };
 
         lock (room.SyncLock)
@@ -851,10 +746,7 @@ public class RoomManagerService
     private async Task BroadcastRoomStateAsync(GameRoom room)
     {
         RoomStateDto dto;
-        lock (room.SyncLock)
-        {
-            dto = room.ToStateDto();
-        }
+        lock (room.SyncLock) dto = room.ToStateDto();
         await _hubContext.Clients.Group(GroupName(room.RoomCode))
             .SendAsync("RoomStateUpdated", dto);
     }
@@ -900,9 +792,10 @@ public class RoomManagerService
         public Guid UserId { get; set; }
         public string Username { get; set; } = string.Empty;
         public string ConnectionId { get; set; } = string.Empty;
-        public ParticipantRole Role { get; set; }
         public bool HasVoted { get; set; }
-        public int Credits { get; set; }
+        public int JoinOrder { get; set; }
+        public int MatchPoints { get; set; }
+        public string? AssignedPrompt { get; set; }
     }
 
     private class GameRoom
@@ -912,17 +805,16 @@ public class RoomManagerService
         public string Name { get; set; } = string.Empty;
         public Guid HostUserId { get; set; }
         public RoomPhase Phase { get; set; } = RoomPhase.Waiting;
-        public int MaxDrawers { get; set; } = 2;
-        public int MaxVoters { get; set; } = 4;
+        public int MaxPlayers { get; set; } = 8;
+        public int TotalRounds { get; set; } = 3;
         public int DrawSeconds { get; set; } = 90;
         public int VoteSeconds { get; set; } = 30;
-        public int EntryCreditCost { get; set; } = 1;
+        public ThemeDistributionMode ThemeMode { get; set; } = ThemeDistributionMode.SharedTheme;
         public int RoundNumber { get; set; }
+        public int NextJoinOrder { get; set; }
         public int? FixedCategoryId { get; set; }
         public int? CategoryId { get; set; }
         public string? CategoryName { get; set; }
-        public string? CategoryIcon { get; set; }
-        public string? CategoryAccentColor { get; set; }
         public string? ThemePrompt { get; set; }
         public DateTime? PhaseEndsAtUtc { get; set; }
         public List<RoomParticipant> Participants { get; } = new();
@@ -944,19 +836,19 @@ public class RoomManagerService
             Name = Name,
             HostName = Participants.FirstOrDefault(p => p.UserId == HostUserId)?.Username ?? "Host",
             Phase = Phase,
-            CurrentDrawers = Participants.Count(p => p.Role == ParticipantRole.Drawer),
-            MaxDrawers = MaxDrawers,
-            CurrentVoters = Participants.Count(p => p.Role == ParticipantRole.Voter),
-            MaxVoters = MaxVoters,
-            EntryCreditCost = EntryCreditCost,
+            CurrentPlayers = Participants.Count,
+            MaxPlayers = MaxPlayers,
+            CurrentRound = RoundNumber,
+            TotalRounds = TotalRounds,
             DrawSeconds = DrawSeconds,
-            CategoryName = CategoryName,
-            CategoryIcon = CategoryIcon
+            ThemeMode = ThemeMode,
+            CategoryName = CategoryName
         };
 
         public RoomStateDto ToStateDto()
         {
             var canvasesList = new List<CanvasSnapshot>();
+
             if (Phase == RoomPhase.Voting)
             {
                 int idx = 1;
@@ -965,7 +857,10 @@ public class RoomManagerService
                     if (Canvases.TryGetValue(drawerId, out var c))
                     {
                         var anon = CloneCanvas(c);
-                        anon.DisplayName = $"Mystery Artist #{idx++}";
+                        var prompt = Participants.FirstOrDefault(p => p.UserId == drawerId)?.AssignedPrompt;
+                        anon.DisplayName = ThemeMode == ThemeDistributionMode.IndividualRandomThemes && !string.IsNullOrEmpty(prompt)
+                            ? $"Entry #{idx++} — {prompt}"
+                            : $"Entry #{idx++}";
                         canvasesList.Add(anon);
                     }
                 }
@@ -981,27 +876,26 @@ public class RoomManagerService
                 Name = Name,
                 HostUserId = HostUserId,
                 Phase = Phase,
-                MaxDrawers = MaxDrawers,
-                MaxVoters = MaxVoters,
+                MaxPlayers = MaxPlayers,
+                TotalRounds = TotalRounds,
+                RoundNumber = RoundNumber,
+                IsMatchComplete = Phase == RoomPhase.Results && RoundNumber >= TotalRounds,
                 DrawSeconds = DrawSeconds,
                 VoteSeconds = VoteSeconds,
-                EntryCreditCost = EntryCreditCost,
                 SecondsRemaining = GetSecondsRemaining(),
-                RoundNumber = RoundNumber,
+                ThemeMode = ThemeMode,
                 FixedCategoryId = FixedCategoryId,
                 CategoryId = CategoryId,
                 CategoryName = CategoryName,
-                CategoryIcon = CategoryIcon,
-                CategoryAccentColor = CategoryAccentColor,
                 ThemePrompt = ThemePrompt,
                 Participants = Participants.Select(p => new RoomParticipantDto
                 {
                     UserId = p.UserId,
                     Username = p.Username,
-                    Role = p.Role,
                     HasVoted = p.HasVoted,
                     IsHost = p.UserId == HostUserId,
-                    Credits = p.Credits
+                    MatchPoints = p.MatchPoints,
+                    AssignedPrompt = p.AssignedPrompt
                 }).ToList(),
                 Canvases = canvasesList,
                 LastResult = LastResult

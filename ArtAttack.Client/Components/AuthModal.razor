@@ -34,13 +34,6 @@
                     <input type="password" class="studio-input" placeholder="Minimum 4 characters" @bind="_password" required />
                 </div>
 
-                @if (_isRegister)
-                {
-                    <div class="note-box">
-                        New accounts start with <strong class="mono">2 CR</strong>. Judge any match as a voter to earn additional credits.
-                    </div>
-                }
-
                 <button type="submit" class="btn btn-primary btn-full" disabled="@_busy">
                     @(_busy ? "Please wait..." : (_isRegister ? "Create account" : "Continue"))
                 </button>

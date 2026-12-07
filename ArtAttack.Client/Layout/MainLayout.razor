@@ -15,7 +15,10 @@
 
             <nav class="main-nav">
                 <NavLink href="" Match="NavLinkMatch.All" class="nav-item">Arena</NavLink>
+                <NavLink href="draw" class="nav-item">Quick Draw</NavLink>
+                <NavLink href="gallery" class="nav-item">Gallery</NavLink>
                 <NavLink href="leaderboards" class="nav-item">Leaderboards</NavLink>
+                <NavLink href="how-to-play" class="nav-item">How to Play</NavLink>
                 @if (Auth.IsAuthenticated)
                 {
                     <NavLink href="profile" class="nav-item">Profile</NavLink>
@@ -25,10 +28,6 @@
             <div class="topbar-actions">
                 @if (Auth.IsAuthenticated && Auth.CurrentUser is not null)
                 {
-                    <div class="credit-pill" title="Spend credits to draw. Earn credits by voting.">
-                        <span>@Auth.CurrentUser.Credits</span>
-                        <span class="credit-label">CR</span>
-                    </div>
                     <a href="profile" class="user-chip">
                         <span class="avatar-dot">@Auth.CurrentUser.Username[0].ToString().ToUpperInvariant()</span>
                         <span>@Auth.CurrentUser.Username</span>

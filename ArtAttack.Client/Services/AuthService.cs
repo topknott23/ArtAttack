@@ -10,7 +10,7 @@ public class AuthService
 {
     private readonly HttpClient _http;
     private readonly IJSRuntime _js;
-    private const string StorageKey = "artattack_auth_session";
+    private const string StorageKey = "artattack_auth_session_v2";
 
     public AuthResponse? CurrentUser { get; private set; }
     public bool IsAuthenticated => CurrentUser is not null && !string.IsNullOrEmpty(CurrentUser.Token);
@@ -95,23 +95,11 @@ public class AuthService
         var profile = await resp.Content.ReadFromJsonAsync<UserProfileDto>();
         if (profile is not null && CurrentUser is not null)
         {
-            CurrentUser = CurrentUser with
-            {
-                Credits = profile.Credits,
-                TotalWins = profile.TotalWins
-            };
+            CurrentUser = CurrentUser with { TotalWins = profile.TotalWins };
             await PersistSessionAsync(CurrentUser);
             OnAuthStateChanged?.Invoke();
         }
         return profile;
-    }
-
-    public async Task UpdateCreditsAsync(int newCredits)
-    {
-        if (CurrentUser is null) return;
-        CurrentUser = CurrentUser with { Credits = newCredits };
-        await PersistSessionAsync(CurrentUser);
-        OnAuthStateChanged?.Invoke();
     }
 
     public async Task LogoutAsync()

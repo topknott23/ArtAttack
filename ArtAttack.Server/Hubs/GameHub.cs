@@ -27,30 +27,24 @@ public class GameHub : Hub
 
     public List<RoomSummaryDto> GetLobbyRooms() => _rooms.GetLobbyRooms();
 
-    public Task<RoomActionResult> CreateRoom(CreateRoomRequest request, ParticipantRole creatorRole)
+    public Task<RoomActionResult> CreateRoom(CreateRoomRequest request)
     {
         var (userId, username) = GetCurrentUser();
-        return _rooms.CreateRoomAsync(userId, username, Context.ConnectionId, request, creatorRole);
+        return _rooms.CreateRoomAsync(userId, username, Context.ConnectionId, request);
     }
 
-    public Task<RoomActionResult> JoinRoom(string roomCode, ParticipantRole role)
+    public Task<RoomActionResult> JoinRoom(string roomCode)
     {
         var (userId, username) = GetCurrentUser();
-        return _rooms.JoinRoomAsync(userId, username, Context.ConnectionId, roomCode, role);
-    }
-
-    public Task<RoomActionResult> SwitchRole(string roomCode, ParticipantRole newRole)
-    {
-        var (userId, _) = GetCurrentUser();
-        return _rooms.SwitchRoleAsync(userId, roomCode, newRole);
+        return _rooms.JoinRoomAsync(userId, username, Context.ConnectionId, roomCode);
     }
 
     public Task LeaveRoom() => _rooms.LeaveCurrentRoomAsync(Context.ConnectionId);
 
-    public Task<RoomActionResult> StartRound(string roomCode)
+    public Task<RoomActionResult> StartNextRound(string roomCode)
     {
         var (userId, _) = GetCurrentUser();
-        return _rooms.StartRoundAsync(userId, roomCode);
+        return _rooms.StartNextRoundAsync(userId, roomCode);
     }
 
     public Task<RoomActionResult> EndDrawingEarly(string roomCode)
@@ -59,10 +53,10 @@ public class GameHub : Hub
         return _rooms.EndDrawingEarlyAsync(userId, roomCode);
     }
 
-    public Task<RoomActionResult> NextRound(string roomCode)
+    public Task<RoomActionResult> ReturnToLobby(string roomCode)
     {
         var (userId, _) = GetCurrentUser();
-        return _rooms.NextRoundAsync(userId, roomCode);
+        return _rooms.ReturnToLobbyAsync(userId, roomCode);
     }
 
     public Task SendStroke(string roomCode, DrawingStroke stroke)

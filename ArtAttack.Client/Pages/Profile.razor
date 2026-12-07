@@ -7,7 +7,7 @@
 {
     <div class="empty-state">
         <h3>Sign in to view your profile</h3>
-        <p>Track credits, competition wins, and per-category rankings.</p>
+        <p>Track competition wins, rounds drawn, and per-category rankings.</p>
         <button class="btn btn-primary" @onclick="() => Layout?.OpenAuthModal()">Sign in</button>
     </div>
 }
@@ -27,15 +27,11 @@ else
 
     <div class="stats-grid">
         <div class="stat-card">
-            <div class="stat-label">Credits</div>
-            <div class="stat-value">@_profile.Credits</div>
-        </div>
-        <div class="stat-card">
-            <div class="stat-label">Wins</div>
+            <div class="stat-label">Round Wins</div>
             <div class="stat-value">@_profile.TotalWins</div>
         </div>
         <div class="stat-card">
-            <div class="stat-label">Matches Drawn</div>
+            <div class="stat-label">Rounds Drawn</div>
             <div class="stat-value">@_profile.TotalMatchesDrawn</div>
         </div>
         <div class="stat-card">
@@ -48,7 +44,7 @@ else
         <h3 style="font-size:1rem;margin-bottom:14px;">Category Standings</h3>
         @if (_profile.CategoryRanks.Count == 0)
         {
-            <span class="meta-text">No category points recorded yet. Complete a match as a Drawer to appear here.</span>
+            <span class="meta-text">No category points recorded yet. Complete a drawing round to appear here.</span>
         }
         else
         {

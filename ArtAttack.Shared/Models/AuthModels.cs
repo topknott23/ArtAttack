@@ -7,7 +7,6 @@ public record LoginRequest(string Username, string Password);
 public record AuthResponse(
     Guid UserId,
     string Username,
-    int Credits,
     int TotalWins,
     string Token);
 
@@ -22,7 +21,6 @@ public record CategoryRankSummary(
 public record UserProfileDto(
     Guid UserId,
     string Username,
-    int Credits,
     int TotalWins,
     int TotalVotesCast,
     int TotalMatchesDrawn,

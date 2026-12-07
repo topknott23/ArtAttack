@@ -1,0 +1,7 @@
+bin/
+obj/
+.git/
+.vs/
+.vscode/
+**/appsettings.Development.json
+**/appsettings.Local.json

@@ -20,7 +20,6 @@ public class GameHubService : IAsyncDisposable
     public event Action<Guid, DrawingStroke>? OnStrokeAdded;
     public event Action<Guid, CanvasSnapshot>? OnCanvasReplaced;
     public event Action<RoomPhase, int>? OnTimerTick;
-    public event Action<int>? OnCreditsUpdated;
 
     public GameHubService(NavigationManager nav, AuthService auth)
     {
@@ -94,12 +93,6 @@ public class GameHubService : IAsyncDisposable
             OnTimerTick?.Invoke(phase, secs);
         });
 
-        _hub.On<int>("CreditsUpdated", async newCredits =>
-        {
-            await _auth.UpdateCreditsAsync(newCredits);
-            OnCreditsUpdated?.Invoke(newCredits);
-        });
-
         await _hub.StartAsync();
         await RefreshLobbyAsync();
     }
@@ -111,29 +104,21 @@ public class GameHubService : IAsyncDisposable
         OnLobbyUpdated?.Invoke(LobbyRooms);
     }
 
-    public async Task<RoomActionResult> CreateRoomAsync(CreateRoomRequest req, ParticipantRole role)
+    public async Task<RoomActionResult> CreateRoomAsync(CreateRoomRequest req)
     {
         await EnsureConnectedAsync();
         if (_hub is null) return RoomActionResult.Fail("Sign in to create a room.");
-        var res = await _hub.InvokeAsync<RoomActionResult>("CreateRoom", req, role);
-        await HandleActionResultAsync(res);
+        var res = await _hub.InvokeAsync<RoomActionResult>("CreateRoom", req);
+        HandleActionResult(res);
         return res;
     }
 
-    public async Task<RoomActionResult> JoinRoomAsync(string roomCode, ParticipantRole role)
+    public async Task<RoomActionResult> JoinRoomAsync(string roomCode)
     {
         await EnsureConnectedAsync();
         if (_hub is null) return RoomActionResult.Fail("Sign in to join a room.");
-        var res = await _hub.InvokeAsync<RoomActionResult>("JoinRoom", roomCode, role);
-        await HandleActionResultAsync(res);
-        return res;
-    }
-
-    public async Task<RoomActionResult> SwitchRoleAsync(string roomCode, ParticipantRole newRole)
-    {
-        if (_hub is null) return RoomActionResult.Fail("Not connected.");
-        var res = await _hub.InvokeAsync<RoomActionResult>("SwitchRole", roomCode, newRole);
-        await HandleActionResultAsync(res);
+        var res = await _hub.InvokeAsync<RoomActionResult>("JoinRoom", roomCode);
+        HandleActionResult(res);
         return res;
     }
 
@@ -144,11 +129,11 @@ public class GameHubService : IAsyncDisposable
         CurrentRoom = null;
     }
 
-    public async Task<RoomActionResult> StartRoundAsync(string roomCode)
+    public async Task<RoomActionResult> StartNextRoundAsync(string roomCode)
     {
         if (_hub is null) return RoomActionResult.Fail("Not connected.");
-        var res = await _hub.InvokeAsync<RoomActionResult>("StartRound", roomCode);
-        await HandleActionResultAsync(res);
+        var res = await _hub.InvokeAsync<RoomActionResult>("StartNextRound", roomCode);
+        HandleActionResult(res);
         return res;
     }
 
@@ -156,15 +141,15 @@ public class GameHubService : IAsyncDisposable
     {
         if (_hub is null) return RoomActionResult.Fail("Not connected.");
         var res = await _hub.InvokeAsync<RoomActionResult>("EndDrawingEarly", roomCode);
-        await HandleActionResultAsync(res);
+        HandleActionResult(res);
         return res;
     }
 
-    public async Task<RoomActionResult> NextRoundAsync(string roomCode)
+    public async Task<RoomActionResult> ReturnToLobbyAsync(string roomCode)
     {
         if (_hub is null) return RoomActionResult.Fail("Not connected.");
-        var res = await _hub.InvokeAsync<RoomActionResult>("NextRound", roomCode);
-        await HandleActionResultAsync(res);
+        var res = await _hub.InvokeAsync<RoomActionResult>("ReturnToLobby", roomCode);
+        HandleActionResult(res);
         return res;
     }
 
@@ -196,20 +181,16 @@ public class GameHubService : IAsyncDisposable
     {
         if (_hub is null) return RoomActionResult.Fail("Not connected.");
         var res = await _hub.InvokeAsync<RoomActionResult>("CastVote", roomCode, drawerId);
-        await HandleActionResultAsync(res);
+        HandleActionResult(res);
         return res;
     }
 
-    private async Task HandleActionResultAsync(RoomActionResult res)
+    private void HandleActionResult(RoomActionResult res)
     {
         if (res.Success && res.Room is not null)
         {
             CurrentRoom = res.Room;
             OnRoomStateUpdated?.Invoke(res.Room);
-        }
-        if (res.UpdatedCredits.HasValue)
-        {
-            await _auth.UpdateCreditsAsync(res.UpdatedCredits.Value);
         }
     }
 

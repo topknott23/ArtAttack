@@ -17,7 +17,10 @@ public class JwtTokenService
 
     public string GenerateToken(AppUser user)
     {
-        var secret = _config["Jwt:Secret"] ?? "ArtAttack-Default-Dev-Secret-Key-AtLeast32Chars!";
+        var secret = _config["Jwt:Secret"];
+        if (string.IsNullOrWhiteSpace(secret) || secret.Length < 32)
+            throw new InvalidOperationException("Jwt:Secret must be configured via environment variables or appsettings.Development.json (minimum 32 characters).");
+
         var issuer = _config["Jwt:Issuer"] ?? "ArtAttack";
         var audience = _config["Jwt:Audience"] ?? "ArtAttackClient";
 

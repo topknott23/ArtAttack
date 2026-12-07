@@ -13,6 +13,8 @@ public class ArtAttackDbContext : DbContext
     public DbSet<MatchRecord> Matches => Set<MatchRecord>();
     public DbSet<MatchSubmission> MatchSubmissions => Set<MatchSubmission>();
     public DbSet<CategoryLeaderboardEntry> CategoryLeaderboards => Set<CategoryLeaderboardEntry>();
+    public DbSet<GalleryArtwork> GalleryArtworks => Set<GalleryArtwork>();
+    public DbSet<GalleryVote> GalleryVotes => Set<GalleryVote>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -28,6 +30,10 @@ public class ArtAttackDbContext : DbContext
 
         modelBuilder.Entity<CategoryLeaderboardEntry>()
             .HasIndex(e => new { e.CategoryId, e.UserId })
+            .IsUnique();
+
+        modelBuilder.Entity<GalleryVote>()
+            .HasIndex(v => new { v.ArtworkId, v.VoterId })
             .IsUnique();
 
         modelBuilder.Entity<ThemePrompt>()
@@ -70,6 +76,30 @@ public class ArtAttackDbContext : DbContext
             .HasOne(e => e.User)
             .WithMany(u => u.LeaderboardEntries)
             .HasForeignKey(e => e.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<GalleryArtwork>()
+            .HasOne(a => a.Author)
+            .WithMany(u => u.Artworks)
+            .HasForeignKey(a => a.AuthorId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<GalleryArtwork>()
+            .HasOne(a => a.Category)
+            .WithMany()
+            .HasForeignKey(a => a.CategoryId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        modelBuilder.Entity<GalleryVote>()
+            .HasOne(v => v.Artwork)
+            .WithMany(a => a.Votes)
+            .HasForeignKey(v => v.ArtworkId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<GalleryVote>()
+            .HasOne(v => v.Voter)
+            .WithMany()
+            .HasForeignKey(v => v.VoterId)
             .OnDelete(DeleteBehavior.Cascade);
     }
 }

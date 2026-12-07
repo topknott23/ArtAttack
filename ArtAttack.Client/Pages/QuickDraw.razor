@@ -1,0 +1,316 @@
+@page "/draw"
+@inject HttpClient Http
+@inject AuthService Auth
+@inject NavigationManager Nav
+
+<PageTitle>Quick Draw — ArtAttack</PageTitle>
+
+<div class="prompt-banner">
+    <div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <span class="tag tag-solid">Solo Quick Draw</span>
+            @if (_currentTheme is not null)
+            {
+                <span class="tag">@_currentTheme.CategoryName</span>
+            }
+        </div>
+        <div class="prompt-theme-text">
+            @if (_loadingTheme)
+            {
+                <span>Rolling random theme...</span>
+            }
+            else if (_currentTheme is not null)
+            {
+                <span>&ldquo;@_currentTheme.ThemePrompt&rdquo;</span>
+            }
+        </div>
+    </div>
+
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <select class="studio-select" style="width:auto;min-width:170px;" @bind="_selectedCategoryStr" @bind:after="RollRandomThemeAsync">
+            <option value="">Any category (108 themes)</option>
+            @foreach (var c in _categories)
+            {
+                <option value="@c.Id">@c.Name (@c.ThemeCount)</option>
+            }
+        </select>
+        <button class="btn btn-secondary btn-sm" disabled="@_loadingTheme" @onclick="RollRandomThemeAsync">
+            Re-roll theme
+        </button>
+    </div>
+</div>
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <div class="alert-banner alert-error">@_error</div>
+}
+@if (!string.IsNullOrEmpty(_success))
+{
+    <div class="alert-banner alert-solid" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <span>@_success</span>
+        <a href="gallery" class="btn btn-secondary btn-sm" style="background:#fafafa;color:#0a0a0a;border-color:#fafafa;">View in Gallery &rarr;</a>
+    </div>
+}
+
+<div class="drawing-workspace">
+    <div class="canvas-stage">
+        <WebGlCanvas @ref="_canvasRef"
+                     Strokes="@_strokes"
+                     BackgroundHex="@_backgroundHex"
+                     IsInteractive="true"
+                     BrushColor="@_brushColor"
+                     BrushSize="@_brushSize"
+                     IsEraser="@_isEraser"
+                     RenderVersion="@_renderVersion" />
+    </div>
+
+    <div class="card studio-toolbar">
+        <div>
+            <div class="tool-section-title">Ink</div>
+            <div class="swatch-grid">
+                @foreach (var hex in _palette)
+                {
+                    <button class="swatch-btn @(!_isEraser && _brushColor == hex ? "active" : "")"
+                            style="background:@hex"
+                            @onclick="() => SelectColor(hex)"
+                            title="@hex"></button>
+                }
+            </div>
+            <div style="margin-top:10px;display:flex;align-items:center;gap:8px;">
+                <input type="color" value="@_brushColor" @onchange="HandleCustomColorChanged"
+                       style="width:30px;height:26px;border:1px solid var(--border-strong);border-radius:4px;background:transparent;cursor:pointer;padding:1px;" />
+                <span class="meta-text mono">@_brushColor.ToUpperInvariant()</span>
+            </div>
+        </div>
+
+        <div>
+            <div class="tool-section-title">Stroke Width</div>
+            <div class="size-row">
+                @foreach (var (label, size, px) in _brushSizes)
+                {
+                    <button class="size-btn @(_brushSize == size ? "active" : "")"
+                            @onclick="() => _brushSize = size"
+                            title="@label">
+                        <span class="size-dot" style="width:@(px)px;height:@(px)px;"></span>
+                    </button>
+                }
+            </div>
+        </div>
+
+        <div>
+            <div class="tool-section-title">Tools</div>
+            <div class="tool-actions-grid">
+                <button class="btn btn-sm @(!_isEraser ? "btn-primary" : "btn-secondary")" @onclick="() => _isEraser = false">Brush</button>
+                <button class="btn btn-sm @(_isEraser ? "btn-primary" : "btn-secondary")" @onclick="() => _isEraser = true">Eraser</button>
+                <button class="btn btn-secondary btn-sm" @onclick="UndoAsync">Undo</button>
+                <button class="btn btn-secondary btn-sm" @onclick="ClearAsync">Clear</button>
+            </div>
+        </div>
+
+        <div>
+            <div class="tool-section-title">Paper</div>
+            <div class="paper-row">
+                @foreach (var bg in _paperColors)
+                {
+                    <button class="paper-btn @(_backgroundHex == bg ? "active" : "")"
+                            style="background:@bg"
+                            @onclick="() => SetPaperColorAsync(bg)"
+                            title="Canvas paper @bg"></button>
+                }
+            </div>
+        </div>
+
+        <div style="border-top:1px solid var(--border);padding-top:14px;">
+            <div class="tool-section-title">Publish to Gallery</div>
+            <div class="form-group" style="margin-bottom:10px;">
+                <label>Artwork Title</label>
+                <input class="studio-input" placeholder="Give your drawing a title" maxlength="80" @bind="_title" />
+            </div>
+            <div class="form-group" style="margin-bottom:12px;">
+                <label>Caption (optional)</label>
+                <input class="studio-input" placeholder="Short note about your piece" maxlength="240" @bind="_caption" />
+            </div>
+
+            @if (!Auth.IsAuthenticated)
+            {
+                <button class="btn btn-primary btn-full" @onclick="() => Layout?.OpenAuthModal()">
+                    Sign in to publish
+                </button>
+            }
+            else
+            {
+                <button class="btn btn-primary btn-full" disabled="@_publishing" @onclick="PublishAsync">
+                    @(_publishing ? "Saving to Supabase..." : "Publish to Gallery (+5 pts)")
+                </button>
+            }
+        </div>
+    </div>
+</div>
+
+@code {
+    [CascadingParameter] public MainLayout? Layout { get; set; }
+
+    private List<CategoryDto> _categories = new();
+    private RandomThemeDto? _currentTheme;
+    private string _selectedCategoryStr = string.Empty;
+    private bool _loadingTheme = true;
+
+    private WebGlCanvas? _canvasRef;
+    private List<DrawingStroke> _strokes = new();
+    private string _backgroundHex = "#FFFFFF";
+    private int _renderVersion;
+
+    private string _brushColor = "#0A0A0A";
+    private float _brushSize = 0.010f;
+    private bool _isEraser;
+
+    private string _title = string.Empty;
+    private string _caption = string.Empty;
+    private bool _publishing;
+    private string? _error;
+    private string? _success;
+
+    private readonly string[] _palette =
+    {
+        "#0A0A0A", "#52525B", "#A1A1AA", "#FFFFFF", "#EF4444", "#F97316", "#EAB308", "#22C55E",
+        "#06B6D4", "#3B82F6", "#6366F1", "#A855F7", "#EC4899", "#92400E", "#14B8A6", "#F43F5E"
+    };
+
+    private readonly (string Label, float Size, int DotPx)[] _brushSizes =
+    {
+        ("Fine", 0.005f, 5),
+        ("Medium", 0.010f, 10),
+        ("Thick", 0.020f, 15),
+        ("Broad", 0.036f, 21)
+    };
+
+    private readonly string[] _paperColors = { "#FFFFFF", "#F4F4F5", "#E4E4E7", "#0A0A0A" };
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _categories = await Http.GetFromJsonAsync<List<CategoryDto>>("api/categories") ?? new();
+        }
+        catch { }
+
+        await RollRandomThemeAsync();
+    }
+
+    private async Task RollRandomThemeAsync()
+    {
+        _loadingTheme = true;
+        _error = null;
+        try
+        {
+            var url = int.TryParse(_selectedCategoryStr, out var cid)
+                ? $"api/themes/random?categoryId={cid}"
+                : "api/themes/random";
+            _currentTheme = await Http.GetFromJsonAsync<RandomThemeDto>(url);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load random theme: {ex.Message}";
+        }
+        finally
+        {
+            _loadingTheme = false;
+        }
+    }
+
+    private void SelectColor(string hex)
+    {
+        _brushColor = hex;
+        _isEraser = false;
+    }
+
+    private void HandleCustomColorChanged(ChangeEventArgs e)
+    {
+        if (e.Value is string hex && !string.IsNullOrWhiteSpace(hex))
+        {
+            _brushColor = hex;
+            _isEraser = false;
+        }
+    }
+
+    private async Task UndoAsync()
+    {
+        if (_strokes.Count > 0)
+        {
+            _strokes.RemoveAt(_strokes.Count - 1);
+            _renderVersion++;
+            if (_canvasRef is not null) await _canvasRef.RedrawAsync();
+        }
+    }
+
+    private async Task ClearAsync()
+    {
+        _strokes.Clear();
+        _renderVersion++;
+        if (_canvasRef is not null) await _canvasRef.RedrawAsync();
+    }
+
+    private async Task SetPaperColorAsync(string hex)
+    {
+        _backgroundHex = hex;
+        _renderVersion++;
+        if (_canvasRef is not null) await _canvasRef.RedrawAsync();
+    }
+
+    private async Task PublishAsync()
+    {
+        _error = null;
+        _success = null;
+
+        if (_currentTheme is null)
+        {
+            _error = "Roll a theme first.";
+            return;
+        }
+        if (_strokes.Count == 0)
+        {
+            _error = "Draw something on the canvas before publishing.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_title) || _title.Trim().Length < 2)
+        {
+            _error = "Please enter an artwork title (at least 2 characters).";
+            return;
+        }
+
+        _publishing = true;
+        try
+        {
+            var req = new CreateArtworkRequest
+            {
+                CategoryId = _currentTheme.CategoryId,
+                ThemePrompt = _currentTheme.ThemePrompt,
+                Title = _title.Trim(),
+                Caption = _caption.Trim(),
+                BackgroundHex = _backgroundHex,
+                Strokes = _strokes
+            };
+
+            var resp = await Http.PostAsJsonAsync("api/gallery", req);
+            if (!resp.IsSuccessStatusCode)
+            {
+                _error = "Could not publish artwork. Make sure you are signed in.";
+                return;
+            }
+
+            _success = $"Published \"{_title.Trim()}\" to {_currentTheme.CategoryName} Gallery (+5 pts).";
+            _title = string.Empty;
+            _caption = string.Empty;
+            await ClearAsync();
+            await RollRandomThemeAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _publishing = false;
+        }
+    }
+}

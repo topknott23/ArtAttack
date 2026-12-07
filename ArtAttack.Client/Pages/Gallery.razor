@@ -1,0 +1,271 @@
+@page "/gallery"
+@inject HttpClient Http
+@inject AuthService Auth
+
+<PageTitle>Community Gallery — ArtAttack</PageTitle>
+
+<div class="section-head">
+    <div>
+        <h1 style="font-size:1.7rem;">Community Gallery</h1>
+        <span class="meta-text">Published WebGL2 drawings stored in Supabase &middot; Vote for the best pieces in each category</span>
+    </div>
+    <div style="display:flex;gap:8px;">
+        <a href="draw" class="btn btn-primary btn-sm">Quick Draw</a>
+        <button class="btn btn-secondary btn-sm" @onclick="LoadAsync">Refresh</button>
+    </div>
+</div>
+
+<div class="category-tabs">
+    <button class="cat-tab @(_selectedCategoryId is null ? "active" : "")" @onclick="() => FilterCategoryAsync(null)">
+        All Categories
+    </button>
+    @foreach (var c in _categories)
+    {
+        <button class="cat-tab @(_selectedCategoryId == c.Id ? "active" : "")" @onclick="() => FilterCategoryAsync(c.Id)">
+            @c.Name
+        </button>
+    }
+</div>
+
+@if (!string.IsNullOrEmpty(_error))
+{
+    <div class="alert-banner alert-error">@_error</div>
+}
+@if (!string.IsNullOrEmpty(_notice))
+{
+    <div class="alert-banner alert-solid">@_notice</div>
+}
+
+@if (_loading)
+{
+    <div class="card"><span class="meta-text mono">Loading artworks from Supabase...</span></div>
+}
+else if (_artworks.Count == 0)
+{
+    <div class="empty-state">
+        <h3>No artworks in this category yet</h3>
+        <p>Use Quick Draw to receive a random theme, paint on WebGL2, and publish the first piece.</p>
+        <a href="draw" class="btn btn-primary">Open Quick Draw</a>
+    </div>
+}
+else
+{
+    <div class="art-gallery-grid">
+        @foreach (var art in _artworks)
+        {
+            var isMine = Auth.CurrentUser?.UserId == art.AuthorId;
+            <div class="art-card" @key="art.Id">
+                <WebGlCanvas Strokes="@art.Strokes"
+                             BackgroundHex="@art.BackgroundHex"
+                             IsInteractive="false"
+                             ShowGpuBadge="false" />
+
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <span class="tag">@art.CategoryName</span>
+                    <span class="meta-text mono">@art.CreatedAtUtc.ToLocalTime().ToString("MMM d, HH:mm")</span>
+                </div>
+
+                @if (_editingId == art.Id)
+                {
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                        <input class="studio-input" @bind="_editTitle" maxlength="80" placeholder="Title" />
+                        <input class="studio-input" @bind="_editCaption" maxlength="240" placeholder="Caption (optional)" />
+                        <div style="display:flex;gap:6px;">
+                            <button class="btn btn-primary btn-sm" disabled="@_busy" @onclick="() => SaveEditAsync(art)">Save</button>
+                            <button class="btn btn-secondary btn-sm" @onclick="CancelEdit">Cancel</button>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div>
+                        <div style="font-weight:600;font-size:1rem;">@art.Title</div>
+                        <div class="meta-text" style="margin-top:2px;">Prompt: &ldquo;@art.ThemePrompt&rdquo;</div>
+                        @if (!string.IsNullOrWhiteSpace(art.Caption))
+                        {
+                            <div class="meta-text" style="margin-top:4px;color:var(--ink-secondary);">@art.Caption</div>
+                        }
+                    </div>
+
+                    <div class="art-card-footer" style="border-top:1px solid var(--border);padding-top:10px;">
+                        <span class="meta-text">by <strong style="color:var(--ink);">@art.AuthorName</strong></span>
+
+                        <div style="display:flex;gap:6px;align-items:center;">
+                            @if (isMine)
+                            {
+                                <span class="tag mono">@art.VoteCount vote(s)</span>
+                                <button class="btn btn-secondary btn-sm" @onclick="() => StartEdit(art)">Edit</button>
+                                <button class="btn btn-secondary btn-sm" disabled="@_busy" @onclick="() => DeleteAsync(art)">Delete</button>
+                            }
+                            else
+                            {
+                                <button class="btn btn-sm @(art.HasCurrentUserVoted ? "btn-primary" : "btn-secondary")"
+                                        disabled="@_busy"
+                                        @onclick="() => ToggleVoteAsync(art)">
+                                    @(art.HasCurrentUserVoted ? $"Voted ({art.VoteCount})" : $"Vote ({art.VoteCount})")
+                                </button>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [CascadingParameter] public MainLayout? Layout { get; set; }
+
+    private List<CategoryDto> _categories = new();
+    private List<GalleryArtworkDto> _artworks = new();
+    private int? _selectedCategoryId;
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+    private string? _notice;
+
+    private Guid? _editingId;
+    private string _editTitle = string.Empty;
+    private string _editCaption = string.Empty;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _categories = await Http.GetFromJsonAsync<List<CategoryDto>>("api/categories") ?? new();
+        }
+        catch { }
+
+        await LoadAsync();
+    }
+
+    private async Task FilterCategoryAsync(int? categoryId)
+    {
+        _selectedCategoryId = categoryId;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            var url = _selectedCategoryId.HasValue
+                ? $"api/gallery?categoryId={_selectedCategoryId.Value}"
+                : "api/gallery";
+            _artworks = await Http.GetFromJsonAsync<List<GalleryArtworkDto>>(url) ?? new();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load gallery: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void StartEdit(GalleryArtworkDto art)
+    {
+        _editingId = art.Id;
+        _editTitle = art.Title;
+        _editCaption = art.Caption;
+        _error = null;
+        _notice = null;
+    }
+
+    private void CancelEdit() => _editingId = null;
+
+    private async Task SaveEditAsync(GalleryArtworkDto art)
+    {
+        if (string.IsNullOrWhiteSpace(_editTitle) || _editTitle.Trim().Length < 2)
+        {
+            _error = "Title must be at least 2 characters.";
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var resp = await Http.PutAsJsonAsync($"api/gallery/{art.Id}", new UpdateArtworkRequest
+            {
+                Title = _editTitle.Trim(),
+                Caption = _editCaption.Trim()
+            });
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                _error = "Failed to update artwork.";
+                return;
+            }
+
+            art.Title = _editTitle.Trim();
+            art.Caption = _editCaption.Trim();
+            _editingId = null;
+            _notice = "Artwork updated in Supabase.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task DeleteAsync(GalleryArtworkDto art)
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var resp = await Http.DeleteAsync($"api/gallery/{art.Id}");
+            if (!resp.IsSuccessStatusCode)
+            {
+                _error = "Could not delete artwork.";
+                return;
+            }
+
+            _artworks.RemoveAll(a => a.Id == art.Id);
+            _notice = $"Deleted \"{art.Title}\".";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ToggleVoteAsync(GalleryArtworkDto art)
+    {
+        if (!Auth.IsAuthenticated)
+        {
+            Layout?.OpenAuthModal();
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var resp = await Http.PostAsync($"api/gallery/{art.Id}/vote", null);
+            if (!resp.IsSuccessStatusCode)
+            {
+                _error = "Could not submit vote.";
+                return;
+            }
+
+            var result = await resp.Content.ReadFromJsonAsync<VoteToggleResponse>();
+            if (result is not null)
+            {
+                art.VoteCount = result.VoteCount;
+                art.HasCurrentUserVoted = result.HasVoted;
+                _notice = result.HasVoted
+                    ? $"Voted for \"{art.Title}\" (+10 pts awarded to {art.AuthorName} in {art.CategoryName})."
+                    : "Vote removed.";
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}
